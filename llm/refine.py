@@ -9,9 +9,15 @@ from __future__ import annotations
 import json
 import re
 
+import asyncio
+import os
+import shutil
+import tempfile
+
 from core.har import MASK, is_sensitive_name, mask_json
 
 MODEL = "claude-sonnet-5-5"
+TOKEN_FILE = os.path.expanduser("~/.config/apirev/claude-oauth-token")
 
 SYSTEM = """You review API documentation that was reverse-engineered from captured browser traffic.
 You receive endpoint groups produced by heuristics: REST endpoints (host, method, path template with
@@ -93,6 +99,78 @@ def sanitize(obj):
 
 def build_payload(summaries: dict) -> dict:
     return sanitize(summaries)
+
+
+def pick_backend(requested: str = "auto") -> str:
+    """auto → API paga se houver ANTHROPIC_API_KEY; senão a assinatura do Claude Code."""
+    if requested != "auto":
+        return requested
+    return "api" if os.environ.get("ANTHROPIC_API_KEY") else "claude-code"
+
+
+def oauth_token() -> str | None:
+    tok = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+    if tok:
+        return tok.strip()
+    if os.path.exists(TOKEN_FILE):
+        with open(TOKEN_FILE, encoding="utf-8") as f:
+            return f.read().strip() or None
+    return None
+
+
+def review_via_claude_code(summaries: dict, model: str = MODEL, query_fn=None) -> dict:
+    """Mesma revisão, pela assinatura do Claude Code (Claude Agent SDK), sem API key paga.
+
+    - Credencial: token de longa duração do `claude setup-token`, em CLAUDE_CODE_OAUTH_TOKEN ou em
+      ~/.config/apirev/claude-oauth-token. Não reaproveita o login da sessão interativa: um refresh
+      feito por aqui pode deslogar o usuário do próprio Claude Code.
+    - `tools=[]`: o modelo não tem ferramenta nenhuma. O texto vem de sites de terceiros e pode
+      conter instruções; sem ferramentas, o pior caso é uma descrição ruim.
+    - `setting_sources=[]` e cwd temporário: não carrega hooks, CLAUDE.md nem settings da máquina.
+    """
+    from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
+
+    token = oauth_token()
+    if not token:
+        raise RuntimeError(
+            "sem token do Claude Code. Rode `claude setup-token` e salve o token em "
+            f"{TOKEN_FILE} (chmod 600) ou em CLAUDE_CODE_OAUTH_TOKEN."
+        )
+    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    payload = json.dumps(build_payload(summaries), ensure_ascii=False, indent=1)
+    workdir = tempfile.mkdtemp(prefix="apirev-llm-")
+    options = ClaudeAgentOptions(
+        model=model,
+        system_prompt=SYSTEM,
+        tools=[],
+        setting_sources=[],
+        max_turns=3,
+        effort="medium",
+        cwd=workdir,
+        env=env,
+        cli_path=shutil.which("claude"),
+        output_format={"type": "json_schema", "schema": OUTPUT_SCHEMA},
+    )
+
+    async def run():
+        result = None
+        async for message in (query_fn or query)(prompt=payload, options=options):
+            if isinstance(message, ResultMessage):
+                result = message
+        return result
+
+    try:
+        msg = asyncio.run(run())
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    if msg is None:
+        raise RuntimeError("o Claude Code não devolveu resultado")
+    if msg.is_error:
+        raise RuntimeError(f"o Claude Code falhou: {msg.subtype} {msg.errors or msg.result or ''}".strip())
+    if msg.structured_output is not None:
+        return msg.structured_output
+    return json.loads(msg.result)
 
 
 def review(summaries: dict, client=None, model: str = MODEL) -> dict:

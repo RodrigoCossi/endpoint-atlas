@@ -52,7 +52,7 @@ def in_domain(entry: dict, domain: str) -> bool:
 
 
 def analyze(har: str, out_dir: str, introspect: bool = True, llm: bool = False, log=print,
-            domain: str | None = None) -> dict:
+            domain: str | None = None, llm_backend: str = "auto") -> dict:
     entries = load_masked(har)
     if domain:
         total = len(entries)
@@ -69,10 +69,11 @@ def analyze(har: str, out_dir: str, introspect: bool = True, llm: bool = False, 
     summaries = {p.name: p.summary() for p in plugins}
 
     if llm:
-        from llm.refine import apply_review, review
+        from llm.refine import apply_review, pick_backend, review, review_via_claude_code
 
-        log("→ revisão com o Claude (Sonnet)…")
-        result = review(summaries)
+        backend = pick_backend(llm_backend)
+        log(f"→ revisão com o Claude (Sonnet, via {'API' if backend == 'api' else 'assinatura do Claude Code'})…")
+        result = review(summaries) if backend == "api" else review_via_claude_code(summaries)
         rest = next((p for p in plugins if p.name == "rest"), None)
         if rest is not None:
             apply_review(rest, result)
@@ -123,6 +124,8 @@ def main(argv=None):
                        help="não manda a query de introspecção aos endpoints GraphQL")
         p.add_argument("--llm", action="store_true",
                        help="revisão opcional com o Claude (precisa de ANTHROPIC_API_KEY)")
+        p.add_argument("--llm-backend", choices=["auto", "api", "claude-code"], default="auto",
+                       help="auto: API se houver ANTHROPIC_API_KEY, senão a assinatura do Claude Code")
         p.add_argument("--domain", help="só analisa este domínio e subdomínios (ex.: anilist.co). "
                        "No run, o padrão é o domínio do site")
         p.add_argument("--all-hosts", action="store_true", help="não filtra por domínio")
@@ -141,7 +144,7 @@ def main(argv=None):
         cmd_capture(args)
     elif args.cmd == "analyze":
         analyze(args.har, args.out, not args.no_introspect, args.llm,
-                domain=None if args.all_hosts else args.domain)
+                domain=None if args.all_hosts else args.domain, llm_backend=args.llm_backend)
     else:
         result = cmd_capture(args)
         if result["blocked"]:
@@ -149,7 +152,8 @@ def main(argv=None):
         from capture.playwright_explorer import load_profile
         start = args.url or load_profile(args.profile).get("start", "")
         domain = None if args.all_hosts else (args.domain or base_domain(start))
-        analyze(args.har, args.out, not args.no_introspect, args.llm, domain=domain)
+        analyze(args.har, args.out, not args.no_introspect, args.llm, domain=domain,
+                llm_backend=args.llm_backend)
 
 
 if __name__ == "__main__":

@@ -89,3 +89,46 @@ def test_base_domain_and_filter(tmp_path):
     out = tmp_path / "o"
     res = cli.analyze(_har(tmp_path), str(out), introspect=False, log=lambda *a: None, domain="nothing.com")
     assert res["summaries"]["rest"]["endpoints"] == []
+
+
+def test_backend_choice(monkeypatch):
+    from llm.refine import pick_backend
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert pick_backend() == "claude-code"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    assert pick_backend() == "api"
+    assert pick_backend("claude-code") == "claude-code"
+
+
+def test_claude_code_backend_options_and_result(monkeypatch):
+    from claude_agent_sdk import ResultMessage
+
+    from llm import refine
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "tok-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "should-not-pass")
+    seen = {}
+    expected = {"rest": [], "graphql": [], "grouping_issues": ["x"]}
+
+    async def fake_query(prompt, options):
+        seen["prompt"], seen["options"] = prompt, options
+        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+                            num_turns=1, session_id="s", structured_output=expected)
+
+    got = refine.review_via_claude_code({"rest": {"endpoints": [{"path": "/a", "cookie": "c"}]}},
+                                        query_fn=fake_query)
+    assert got == expected
+    o = seen["options"]
+    assert o.tools == [] and o.setting_sources == [] and o.model == "claude-sonnet-5-5"
+    assert o.output_format["schema"] is refine.OUTPUT_SCHEMA
+    assert o.env["CLAUDE_CODE_OAUTH_TOKEN"] == "tok-test" and "ANTHROPIC_API_KEY" not in o.env
+    assert "cookie" not in seen["prompt"]
+
+
+def test_claude_code_backend_needs_token(monkeypatch, tmp_path):
+    import pytest
+
+    from llm import refine
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    monkeypatch.setattr(refine, "TOKEN_FILE", str(tmp_path / "none"))
+    with pytest.raises(RuntimeError, match="setup-token"):
+        refine.review_via_claude_code({}, query_fn=lambda **k: None)
