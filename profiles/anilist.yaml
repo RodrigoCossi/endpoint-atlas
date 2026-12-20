@@ -1,0 +1,15 @@
+# AniList: SPA inteira sobre GraphQL público (graphql.anilist.co).
+start: https://anilist.co
+vars:
+  query: frieren
+steps:
+  - goto: /
+  - dismiss_banners: [Do not consent, Consent]
+  - scroll: 6
+  - follow_links: {pattern: '^https://anilist\.co/anime/\d+', max: 3, scroll: 4}
+  - goto: /search/anime
+  - fill: {selector: 'input[type=search], .search input, input', text: '{query}'}
+  - pause: [2, 3]
+  - scroll: 8
+  - goto: /search/manga
+  - scroll: 6

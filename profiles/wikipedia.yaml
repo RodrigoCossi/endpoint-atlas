@@ -1,0 +1,12 @@
+# Wikipédia: busca com sugestões (REST), artigos e API clássica.
+start: https://en.wikipedia.org
+vars:
+  query: Application programming interface
+steps:
+  - goto: /wiki/Main_Page
+  - scroll: 3
+  - fill: {selector: 'input[name="search"]', text: '{query}', submit: true}
+  - scroll: 4
+  - follow_links: {pattern: '^https://en\.wikipedia\.org/wiki/[^:]+$', max: 3, scroll: 3}
+  - goto: /wiki/Special:Random
+  - scroll: 3

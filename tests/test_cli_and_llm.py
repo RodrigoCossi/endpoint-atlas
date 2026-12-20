@@ -79,3 +79,13 @@ def test_review_request_shape_and_apply():
     apply_review(p, got)
     assert p.overrides[("api.x.com", "GET", "/v1/items/{itemId}")]["param_renames"] == {"itemId": "itemNumber"}
     assert "/v1/items/{itemNumber}" in p.openapi_by_host()["api.x.com"]["paths"]
+
+
+def test_base_domain_and_filter(tmp_path):
+    assert cli.base_domain("https://www.nytimes.com/x") == "nytimes.com"
+    assert cli.base_domain("anilist.co") == "anilist.co"
+    assert cli.in_domain(entry("https://graphql.anilist.co/", resp_body={}), "anilist.co")
+    assert not cli.in_domain(entry("https://evilanilist.co/", resp_body={}), "anilist.co")
+    out = tmp_path / "o"
+    res = cli.analyze(_har(tmp_path), str(out), introspect=False, log=lambda *a: None, domain="nothing.com")
+    assert res["summaries"]["rest"]["endpoints"] == []

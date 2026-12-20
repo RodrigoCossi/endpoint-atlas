@@ -27,7 +27,9 @@ from urllib.parse import quote_plus, urljoin, urlparse
 
 import yaml
 
-DEFAULT_BANNERS = ["Accept", "Accept all", "I agree", "Continue", "Aceitar", "Concordo"]
+# Recusar vem antes de aceitar: menos rastreadores no HAR e nenhum consentimento dado em nome do usuário.
+DEFAULT_BANNERS = ["Do not consent", "Reject all", "Reject", "Rejeitar", "Accept", "Accept all", "I agree",
+                   "Continue", "Aceitar", "Concordo"]
 
 DEFAULT_STEPS = [
     {"goto": "/"},
@@ -148,14 +150,53 @@ class Explorer:
             if spec.get("same_host", not pattern) and urlparse(href).netloc != host:
                 continue
             found.append(href)
+        origin = self.page.url
         for url in found[: int(spec.get("max", 3))]:
             try:
-                self.goto(url)
+                # Clicar como uma pessoa: SPAs só chamam a API na navegação dentro do app;
+                # abrir a URL direto costuma vir com os dados já embutidos no HTML.
+                if spec.get("click", True):
+                    if self.page.url != origin:
+                        self.page.go_back(wait_until="domcontentloaded")
+                        pause(0.8, 1.6)
+                    if not self._click_link(url):
+                        self.goto(url)
+                else:
+                    self.goto(url)
                 self.scroll(spec.get("scroll", 5))
             except Blocked:
                 raise
             except Exception as exc:
                 self.log(f"  ({type(exc).__name__}, pulando)")
+
+    def _click_link(self, url) -> bool:
+        """Clica (mouse de verdade) no primeiro <a> visível que aponta para url. False se não achar."""
+        marked = self.page.evaluate(
+            """url => {
+                const norm = h => h.split('#')[0].split('?')[0];
+                const a = [...document.querySelectorAll('a[href]')]
+                    .find(e => norm(e.href) === url && e.offsetParent !== null);
+                if (!a) return false;
+                document.querySelectorAll('[data-apirev-target]').forEach(e => e.removeAttribute('data-apirev-target'));
+                a.setAttribute('data-apirev-target', '1');
+                return true;
+            }""",
+            url,
+        )
+        if not marked:
+            return False
+        try:
+            self.page.locator("[data-apirev-target]").first.click(timeout=4000)
+        except Exception:
+            return False
+        self.log(f"→ clique: {url}")
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=6000)
+        except Exception:
+            pass
+        pause(0.8, 1.6)
+        self._check()
+        return True
 
     def run(self, steps):
         for step in steps:

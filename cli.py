@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import sys
+from urllib.parse import urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -35,8 +36,29 @@ def cmd_capture(args) -> dict:
     return result
 
 
-def analyze(har: str, out_dir: str, introspect: bool = True, llm: bool = False, log=print) -> dict:
+def base_domain(url: str) -> str:
+    """Domínio "registrável" aproximado: os dois últimos rótulos (anilist.co, nytimes.com).
+
+    Aproximação: erra em sufixos de dois níveis como .co.uk / .com.br (use --domain nesses casos).
+    """
+    host = urlparse(url if "://" in url else "https://" + url).hostname or ""
+    parts = host.split(".")
+    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+
+
+def in_domain(entry: dict, domain: str) -> bool:
+    host = urlparse(entry["request"]["url"]).hostname or ""
+    return host == domain or host.endswith("." + domain)
+
+
+def analyze(har: str, out_dir: str, introspect: bool = True, llm: bool = False, log=print,
+            domain: str | None = None) -> dict:
     entries = load_masked(har)
+    if domain:
+        total = len(entries)
+        entries = [e for e in entries if in_domain(e, domain)]
+        log(f"Filtro de domínio {domain}: {len(entries)} de {total} requisições ficam "
+            "(anúncios e rastreadores de terceiros saem).")
     plugins = []
     for cls in registered():
         opts = {"introspect": introspect} if cls.name == "graphql" else {}
@@ -101,6 +123,9 @@ def main(argv=None):
                        help="não manda a query de introspecção aos endpoints GraphQL")
         p.add_argument("--llm", action="store_true",
                        help="revisão opcional com o Claude (precisa de ANTHROPIC_API_KEY)")
+        p.add_argument("--domain", help="só analisa este domínio e subdomínios (ex.: anilist.co). "
+                       "No run, o padrão é o domínio do site")
+        p.add_argument("--all-hosts", action="store_true", help="não filtra por domínio")
 
     p = sub.add_parser("capture", help="navega e grava um HAR")
     capture_args(p)
@@ -115,12 +140,16 @@ def main(argv=None):
     if args.cmd == "capture":
         cmd_capture(args)
     elif args.cmd == "analyze":
-        analyze(args.har, args.out, not args.no_introspect, args.llm)
+        analyze(args.har, args.out, not args.no_introspect, args.llm,
+                domain=None if args.all_hosts else args.domain)
     else:
         result = cmd_capture(args)
         if result["blocked"]:
             print("Análise feita mesmo assim sobre o que foi capturado antes do bloqueio.\n")
-        analyze(args.har, args.out, not args.no_introspect, args.llm)
+        from capture.playwright_explorer import load_profile
+        start = args.url or load_profile(args.profile).get("start", "")
+        domain = None if args.all_hosts else (args.domain or base_domain(start))
+        analyze(args.har, args.out, not args.no_introspect, args.llm, domain=domain)
 
 
 if __name__ == "__main__":
