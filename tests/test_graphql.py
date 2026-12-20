@@ -248,6 +248,11 @@ def test_plugin_partial_schema_and_persisted(tmp_path):
     assert names == {"schema.partial.graphql", "operations.json", "persisted_queries.json"}
     sdl = open(next(w for w in written if w.endswith(".graphql"))).read()
     assert "introspecção recusada" in sdl and "home: Home" in sdl and "c: Int" in sdl
+    # scalar Unknown, quando existe, vem logo após o cabeçalho, nunca dentro de um tipo
+    body = SchemaBuilder()
+    body.add(_op("{ a { b } }", {"a": {"b": None}}))
+    out = body.to_sdl("# h1\n# h2")
+    assert out.index("scalar Unknown") < out.index("type Query")
     persisted = json.load(open(next(w for w in written if w.endswith("persisted_queries.json"))))
     assert [x["sha256Hash"] for x in persisted] == ["h1"]
     assert persisted[0]["note"] == NO_QUERY_TEXT

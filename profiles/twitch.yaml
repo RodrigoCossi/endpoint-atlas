@@ -1,0 +1,12 @@
+# Twitch: SPA sobre GraphQL (gql.twitch.tv), com queries persistidas por hash e POSTs em lote.
+# Só diretório, categorias e busca: páginas de canal tocam vídeo e incham o HAR.
+start: https://www.twitch.tv
+vars:
+  query: chess
+steps:
+  - goto: /directory
+  - dismiss_banners: [Reject, Accept]
+  - scroll: 6
+  - follow_links: {pattern: '^https://www\.twitch\.tv/directory/category/[^/]+$', max: 3, scroll: 4}
+  - goto: /search?term={query}
+  - scroll: 4

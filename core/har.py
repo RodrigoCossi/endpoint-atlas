@@ -35,7 +35,7 @@ SENSITIVE_HEADERS = {
 # Nomes de campos/params/headers que parecem segredo (token, sessão, chave...).
 SENSITIVE_NAME_RE = re.compile(
     r"(token|secret|passw|session|sess_id|sid$|^sid|auth|api[-_]?key|apikey|csrf|xsrf|signature|"
-    r"^sig$|bearer|cookie|credential|private[-_]?key)",
+    r"^sig$|bearer|cookie|credential|private[-_]?key|integrity|device[-_]?id|client[-_]?session)",
     re.I,
 )
 
@@ -197,5 +197,90 @@ def mask_entry(entry: dict) -> dict:
     return e
 
 
+# Valores curtos demais dariam falsos positivos ("1", "true", "en") ao varrer o HAR inteiro.
+MIN_SECRET_LEN = 8
+
+
+def _json_secrets(value: Any, out: set[str]) -> None:
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if is_sensitive_name(k) and isinstance(v, (str, int)) and not isinstance(v, bool):
+                out.add(str(v))
+            else:
+                _json_secrets(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _json_secrets(v, out)
+
+
+def collect_secrets(entries: list[dict]) -> set[str]:
+    """Todo valor sensível visto em headers, cookies, query e campos JSON de qualquer entrada.
+
+    Segunda camada da máscara: o mesmo valor costuma reaparecer onde o nome não denuncia
+    (ex.: o X-Device-Id dentro de uma URL de anúncio numa resposta).
+    """
+    found: set[str] = set()
+    for e in entries:
+        for side in ("request", "response"):
+            part = e.get(side) or {}
+            for h in part.get("headers") or []:
+                name, val = h.get("name", ""), h.get("value", "")
+                if not is_sensitive_name(name):
+                    continue
+                found.add(val)
+                if name.lower() == "cookie":
+                    for piece in val.split(";"):
+                        found.add(piece.partition("=")[2].strip())
+                elif name.lower() == "set-cookie":
+                    # Só o par nome=valor; Path/Domain/Expires são atributos, não segredo
+                    # (varrer ".twitch.tv" quebraria todas as URLs).
+                    for line in val.split("\n"):
+                        found.add(line.split(";", 1)[0].partition("=")[2].strip())
+                elif " " in val:  # "Bearer xyz", "OAuth xyz"
+                    found.add(val.split(" ", 1)[1])
+            for c in part.get("cookies") or []:
+                found.add(c.get("value", ""))
+        for k, v in query_params(e):
+            if is_sensitive_name(k):
+                found.add(v)
+        _json_secrets(request_json(e), found)
+        _json_secrets(response_json(e), found)
+    return {s for s in found if _looks_secret(s)}
+
+
+_HOST_RE = re.compile(r"^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
+
+
+def _looks_secret(s: str) -> bool:
+    """Token/ID de verdade: comprido, com dígito, e não é domínio, URL nem caminho.
+
+    Campos como `cookieDomain` ou `Authorization: OAuth undefined` dariam "segredos" como
+    `assets.twitch.tv` e `undefined`, que apagariam metade do HAR.
+    """
+    if len(s) < MIN_SECRET_LEN or s == MASK:
+        return False
+    if not any(c.isdigit() for c in s):
+        return False
+    if _HOST_RE.match(s) or s.startswith(("http://", "https://", "/")):
+        return False
+    return True
+
+
+def scrub(entry: dict, secrets: set[str]) -> dict:
+    """Troca cada ocorrência de um segredo conhecido por *** em qualquer texto da entrada."""
+    if not secrets:
+        return entry
+    text = json.dumps(entry, ensure_ascii=False)
+    hit = False
+    for s in sorted(secrets, key=len, reverse=True):
+        enc = json.dumps(s, ensure_ascii=False)[1:-1]  # como aparece dentro de uma string JSON
+        if enc in text:
+            text = text.replace(enc, MASK)
+            hit = True
+    return json.loads(text) if hit else entry
+
+
 def load_masked(path: str) -> list[dict]:
-    return [mask_entry(e) for e in load_entries(path)]
+    raw = load_entries(path)
+    secrets = collect_secrets(raw)
+    return [scrub(mask_entry(e), secrets) for e in raw]

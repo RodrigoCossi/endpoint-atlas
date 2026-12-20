@@ -322,7 +322,8 @@ class SchemaBuilder:
             lines.append(f"union {uname} = {' | '.join(sorted(members))}")
             lines.append("")
         if uses_unknown:
-            lines.insert(len(header.splitlines()) + 1 if header else 0,
+            # `lines` começa com [header, ""] quando há cabeçalho.
+            lines.insert(2 if header else 0,
                          "scalar Unknown  # tipo não observado (só null, enum ou input object)\n")
         return "\n".join(lines).rstrip() + "\n"
 

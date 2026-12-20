@@ -13,5 +13,13 @@ GitHub: RodrigoCossi/apirev, **privado — nunca tornar público**. Commits com 
 - O nytimes.com bloqueia este VPS: DataDome devolve 403 + captcha (`t: bv`) já na home, em headless.
   Decisão sobre contornar (ou não) é do usuário; o código só detecta e para.
 - `*.har` no .gitignore; fixtures de teste são construídas em código (`tests/fixtures/builders.py`).
-- Estado: fases 2–6 do spec implementadas e testadas com HARs sintéticos + um site local;
-  fase 1 (decidir REST vs GraphQL no NYT) pendente por causa do bloqueio.
+- NYT também bloqueia em modo com janela (2026-12-20): a checagem JS do DataDome detecta a automação
+  e manda captcha. O usuário escolheu trocar de site; contornar anti-bot está fora do escopo.
+- Sites de teste que funcionam (2026-12-20): **Wikipédia** (REST: busca `/w/rest.php/v1/search/title`)
+  e **Twitch** (GraphQL `gql.twitch.tv/gql`, 18 queries persistidas só por hash, introspecção recusada).
+  AniList NÃO serve: a versão atual monta as páginas no servidor, sem GraphQL no navegador.
+- Máscara em duas camadas: por nome (`is_sensitive_name`) e por valor (`collect_secrets` + `scrub`:
+  todo valor sensível visto é apagado onde reaparecer). Valor só conta como segredo se tiver dígito,
+  ≥ 8 chars e não for domínio/URL — senão `cookieDomain: assets.twitch.tv` apagava metade do HAR.
+- Explorador clica nos links (SPAs só chamam a API na navegação interna) e recusa banners de
+  consentimento; `run` filtra pelo domínio do site (`--all-hosts` desliga).

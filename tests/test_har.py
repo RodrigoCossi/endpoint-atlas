@@ -49,6 +49,13 @@ def test_mask_headers_cookies_and_query():
     assert e["request"]["headers"][0]["value"] == "s=1"
 
 
+def test_integrity_header_is_sensitive():
+    from core.har import is_sensitive_name
+    assert is_sensitive_name("Client-Integrity") and not is_sensitive_name("Client-Id")
+    assert is_sensitive_name("X-Device-Id") and is_sensitive_name("targetDeviceID")
+    assert is_sensitive_name("Client-Session-Id")
+
+
 def test_mask_json_keeps_structure_of_sensitive_containers():
     assert mask_json({"auth": {"user": "a"}, "token": "x"}) == {"auth": {"user": "a"}, "token": MASK}
 
@@ -85,3 +92,40 @@ def test_dispatch_priority_and_json_prefilter():
     dispatch([a, b, c], [generic, specific])
     assert specific.got == [a]
     assert generic.got == [b]
+
+
+def test_secret_reappearing_elsewhere_is_scrubbed(tmp_path):
+    dev = "16464bfb88454d878531"
+    entries = [
+        entry("https://gql.x.tv/gql", "POST", req_headers={"X-Device-Id": dev, "Authorization": "OAuth tok123456789"},
+              req_body={"query": "{a}"},
+              resp_body={"identityURL": f"https://ads.example/iu?cs={dev}&cu=1", "note": "tok123456789 here"}),
+        entry("https://x.tv/other", resp_body={"msg": f"device {dev}", "lang": "en"}),
+    ]
+    p = tmp_path / "s.har"
+    p.write_text(json.dumps(har(entries)))
+    text = json.dumps(load_masked(str(p)))
+    assert dev not in text and "tok123456789" not in text
+    from core.har import response_json
+    other = load_masked(str(p))[1]
+    assert response_json(other) == {"msg": "device ***", "lang": "en"}  # o resto fica intacto
+
+
+def test_set_cookie_attributes_are_not_secrets():
+    from core.har import collect_secrets
+    e = entry("https://www.x.tv/", resp_body={},
+              resp_headers={"Set-Cookie": "sid=abcdefgh12345; Domain=.www.x.tv; Path=/; Expires=Thu, 01 Jan 2027 00:00:00 GMT"})
+    s = collect_secrets([e])
+    assert "abcdefgh12345" in s and ".www.x.tv" not in s
+    # atributos soltos nunca viram segredo (só o header inteiro, que é substituído por inteiro)
+    assert not any(x.startswith(("Thu", "01 Jan", "/")) for x in s)
+
+
+def test_hosts_and_words_are_not_secrets():
+    from core.har import collect_secrets
+    e = entry("https://gql.x.tv/gql", "POST", req_headers={"Authorization": "OAuth undefined"},
+              req_body={"query": "{a}"}, resp_body={"cookieDomain": "assets.x.tv", "sessionUrl": "https://a.b/c1",
+                                                    "authToken": "a1b2c3d4e5"})
+    s = collect_secrets([e])
+    assert "a1b2c3d4e5" in s
+    assert not {"undefined", "OAuth undefined", "assets.x.tv", "https://a.b/c1"} & s
