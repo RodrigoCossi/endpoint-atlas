@@ -1,0 +1,205 @@
+"""Captura genérica: navega por qualquer URL seguindo um roteiro de ações e grava um HAR.
+
+Generaliza o nyt_capture.py. O roteiro é uma lista de passos (YAML), por exemplo:
+
+    start: https://www.nytimes.com
+    vars: {query: artificial intelligence}
+    steps:
+      - goto: /
+      - dismiss_banners: [Accept, Continue]
+      - scroll: 8
+      - follow_links: {pattern: '^https://www\\.nytimes\\.com/\\d{4}/', max: 3, scroll: 5}
+      - goto: /search?query={query}
+      - click: {role: button, name: Show More}
+      - fill: {selector: 'input[type=search]', text: '{query}', submit: true}
+      - pause: [1, 2.5]
+
+Sem roteiro, usa DEFAULT_STEPS: home, banners, rolagem e até 3 links do mesmo host.
+Se a página principal vier bloqueada por anti-bot (403/429 ou página de captcha), avisa e para:
+o apirev não tenta contornar proteções.
+"""
+from __future__ import annotations
+
+import random
+import re
+import time
+from urllib.parse import quote_plus, urljoin, urlparse
+
+import yaml
+
+DEFAULT_BANNERS = ["Accept", "Accept all", "I agree", "Continue", "Aceitar", "Concordo"]
+
+DEFAULT_STEPS = [
+    {"goto": "/"},
+    {"dismiss_banners": DEFAULT_BANNERS},
+    {"scroll": 8},
+    {"follow_links": {"same_host": True, "max": 3, "scroll": 5}},
+]
+
+BLOCK_MARKERS = ("captcha-delivery.com", "challenges.cloudflare.com", "px-captcha", "/cdn-cgi/challenge")
+
+
+class Blocked(RuntimeError):
+    pass
+
+
+def pause(a=1.0, b=2.5):
+    # Ritmo de gente, não de robô.
+    time.sleep(random.uniform(a, b))
+
+
+def load_profile(path: str | None) -> dict:
+    if not path:
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def _fmt(text: str, variables: dict, url: bool = False) -> str:
+    vals = {k: (quote_plus(str(v)) if url else str(v)) for k, v in variables.items()}
+    return re.sub(r"\{(\w+)\}", lambda m: vals.get(m.group(1), m.group(0)), text)
+
+
+class Explorer:
+    def __init__(self, page, start: str, variables: dict, log=print):
+        self.page = page
+        self.start = start
+        self.vars = variables
+        self.log = log
+        self.blocked: str | None = None
+        page.on("response", self._watch)
+
+    def _watch(self, response):
+        try:
+            if response.request.resource_type != "document":
+                return
+            url = response.url
+            if response.status in (403, 429) and response.request.frame == self.page.main_frame:
+                self.blocked = f"HTTP {response.status} em {url}"
+            elif any(m in url for m in BLOCK_MARKERS):
+                self.blocked = f"página de desafio anti-bot: {urlparse(url).netloc}"
+        except Exception:
+            pass
+
+    def _check(self):
+        if self.blocked:
+            raise Blocked(self.blocked)
+
+    # ------------------------------------------------------------ ações
+
+    def goto(self, target):
+        url = urljoin(self.start, _fmt(target, self.vars, url=True))
+        self.log(f"→ {url}")
+        self.page.goto(url, wait_until="domcontentloaded")
+        pause(0.8, 1.6)
+        self._check()
+
+    def scroll(self, steps=8):
+        for _ in range(int(steps)):
+            self.page.mouse.wheel(0, random.randint(600, 1200))
+            pause(0.5, 1.2)
+
+    def dismiss_banners(self, labels=None):
+        for label in labels or DEFAULT_BANNERS:
+            try:
+                self.page.get_by_role("button", name=label).first.click(timeout=1500)
+                return
+            except Exception:
+                pass
+
+    def click(self, spec):
+        try:
+            if "selector" in spec:
+                self.page.locator(spec["selector"]).first.click(timeout=spec.get("timeout", 3000))
+            else:
+                self.page.get_by_role(spec.get("role", "button"), name=_fmt(spec["name"], self.vars)) \
+                    .first.click(timeout=spec.get("timeout", 3000))
+            self.log(f"  clique: {spec.get('name') or spec.get('selector')}")
+            pause()
+        except Exception:
+            self.log(f"  (não achei {spec.get('name') or spec.get('selector')}, seguindo)")
+
+    def fill(self, spec):
+        try:
+            box = self.page.locator(spec["selector"]).first
+            box.click(timeout=3000)
+            for ch in _fmt(spec["text"], self.vars):
+                box.type(ch, delay=random.randint(60, 160))
+            if spec.get("submit"):
+                box.press("Enter")
+            pause()
+            self._check()
+        except Blocked:
+            raise
+        except Exception:
+            self.log(f"  (campo {spec['selector']} indisponível, seguindo)")
+
+    def follow_links(self, spec):
+        pattern = re.compile(spec["pattern"]) if spec.get("pattern") else None
+        host = urlparse(self.page.url).netloc
+        hrefs = self.page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)")
+        found: list[str] = []
+        for href in hrefs:
+            href = href.split("#")[0].split("?")[0]
+            if not href.startswith("http") or href in found or href.rstrip("/") == self.page.url.rstrip("/"):
+                continue
+            if pattern and not pattern.search(href):
+                continue
+            if spec.get("same_host", not pattern) and urlparse(href).netloc != host:
+                continue
+            found.append(href)
+        for url in found[: int(spec.get("max", 3))]:
+            try:
+                self.goto(url)
+                self.scroll(spec.get("scroll", 5))
+            except Blocked:
+                raise
+            except Exception as exc:
+                self.log(f"  ({type(exc).__name__}, pulando)")
+
+    def run(self, steps):
+        for step in steps:
+            (action, arg), = step.items()
+            if action == "pause":
+                pause(*(arg if isinstance(arg, list) else [arg, arg]))
+                continue
+            fn = getattr(self, action, None)
+            if fn is None or action.startswith("_") or action == "run":
+                raise ValueError(f"ação desconhecida no roteiro: {action}")
+            fn(arg) if arg is not None else fn()
+
+
+def capture(url: str, har_path: str, profile: dict | None = None, headed: bool = False,
+            variables: dict | None = None, log=print) -> dict:
+    """Roda o roteiro e grava o HAR. Devolve {'har': caminho, 'blocked': motivo ou None}."""
+    from playwright.sync_api import sync_playwright
+
+    profile = profile or {}
+    start = url or profile.get("start")
+    if not start:
+        raise ValueError("informe uma URL ou um roteiro com 'start'")
+    variables = {**(profile.get("vars") or {}), **(variables or {})}
+    steps = profile.get("steps") or DEFAULT_STEPS
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=not headed)
+        context = browser.new_context(
+            record_har_path=har_path,
+            record_har_content="embed",
+            viewport={"width": 1366, "height": 900},
+            locale=profile.get("locale", "en-US"),
+        )
+        page = context.new_page()
+        explorer = Explorer(page, start, variables, log)
+        blocked = None
+        try:
+            explorer.run(steps)
+        except Blocked as b:
+            blocked = str(b)
+            log(f"\n⚠ Bloqueado por proteção anti-bot ({blocked}). Captura interrompida; "
+                "o HAR só tem o que veio antes do bloqueio.")
+        finally:
+            # O HAR só é escrito no disco quando o contexto fecha.
+            context.close()
+            browser.close()
+    return {"har": har_path, "blocked": blocked}

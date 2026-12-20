@@ -1,0 +1,615 @@
+"""Plugin GraphQL: introspecção quando o endpoint deixa; senão, schema parcial reconstruído.
+
+Por endpoint (host+caminho):
+1. Tenta a introspecção (`__schema`). Se responder, salva o schema completo (SDL + JSON).
+2. Se não, reconstrói um schema parcial juntando as seleções das queries capturadas com as formas
+   das respostas (`__typename` dá o nome real do tipo quando o cliente pede).
+3. Queries persistidas só por hash: registra hash, variáveis e forma da resposta, marcadas como
+   "sem texto da query".
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.request
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any, Callable
+from urllib.parse import parse_qsl
+
+from core import schema as js
+from core.har import (
+    MASK,
+    header_map,
+    is_sensitive_name,
+    query_params,
+    request_json,
+    response_json,
+    url_parts,
+)
+from core.plugin import Plugin, register
+
+from .gql_lang import (
+    Field,
+    FragmentSpread,
+    GraphQLSyntaxError,
+    InlineFragment,
+    Var,
+    _Enum,
+    parse,
+)
+
+NO_QUERY_TEXT = "sem texto da query"
+
+# ---------------------------------------------------------------- detecção e extração
+
+
+def _payloads(entry: dict) -> list[dict]:
+    """Payloads GraphQL da requisição (POST JSON, POST em lote ou GET com query string)."""
+    body = request_json(entry)
+    if isinstance(body, dict):
+        return [body]
+    if isinstance(body, list) and body and all(isinstance(b, dict) for b in body):
+        return body
+    if entry["request"]["method"].upper() == "GET":
+        qp = dict(query_params(entry))
+        if "query" in qp or "extensions" in qp or "operationName" in qp:
+            p: dict[str, Any] = {}
+            for k in ("query", "operationName"):
+                if k in qp:
+                    p[k] = qp[k]
+            for k in ("variables", "extensions"):
+                if k in qp:
+                    try:
+                        p[k] = json.loads(qp[k])
+                    except ValueError:
+                        p[k] = qp[k]
+            return [p]
+    return []
+
+
+def _is_gql_payload(p: dict) -> bool:
+    if "query" in p and isinstance(p["query"], str):
+        return True
+    if "operationName" in p:
+        return True
+    ext = p.get("extensions")
+    return isinstance(ext, dict) and "persistedQuery" in ext
+
+
+def is_graphql(entry: dict) -> bool:
+    u = url_parts(entry)
+    if "graphql" in (u.netloc + u.path).lower():
+        return True
+    return any(_is_gql_payload(p) for p in _payloads(entry))
+
+
+# ---------------------------------------------------------------- operações capturadas
+
+
+@dataclass
+class CapturedOp:
+    endpoint: str
+    name: str | None
+    query: str | None
+    sha256: str | None
+    variables: Any
+    response: Any
+    status: int
+
+
+def extract_ops(entry: dict) -> list[CapturedOp]:
+    u = url_parts(entry)
+    endpoint = f"{u.scheme}://{u.netloc}{u.path}"
+    resp = response_json(entry)
+    payloads = _payloads(entry)
+    responses = resp if isinstance(resp, list) and len(payloads) > 1 else [resp] * max(len(payloads), 1)
+    ops = []
+    for p, r in zip(payloads, responses):
+        ext = p.get("extensions") if isinstance(p.get("extensions"), dict) else {}
+        pq = ext.get("persistedQuery") or {}
+        ops.append(CapturedOp(
+            endpoint=endpoint,
+            name=p.get("operationName"),
+            query=p.get("query") if isinstance(p.get("query"), str) and p.get("query").strip() else None,
+            sha256=pq.get("sha256Hash"),
+            variables=p.get("variables"),
+            response=r,
+            status=entry["response"].get("status", 0),
+        ))
+    return ops
+
+
+# ---------------------------------------------------------------- reconstrução
+
+
+def _pascal(name: str) -> str:
+    parts = re.split(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])", name)
+    s = "".join(p[:1].upper() + p[1:] for p in parts if p)
+    return s or "Unnamed"
+
+
+def _singular(word: str) -> str:
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith("s") and not word.endswith("ss") and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def _scalar_of(values: list) -> str:
+    kinds = set()
+    for v in values:
+        if v is None:
+            continue
+        if isinstance(v, bool):
+            kinds.add("Boolean")
+        elif isinstance(v, int):
+            kinds.add("Int")
+        elif isinstance(v, float):
+            kinds.add("Float")
+        elif isinstance(v, str):
+            kinds.add("String")
+        else:
+            kinds.add("Unknown")
+    if not kinds:
+        return "Unknown"
+    if kinds == {"Int", "Float"}:
+        return "Float"
+    return kinds.pop() if len(kinds) == 1 else "Unknown"
+
+
+def _literal_type(v: Any) -> str:
+    if isinstance(v, list):
+        return f"[{_literal_type(v[0]) if v else 'Unknown'}]"
+    if isinstance(v, _Enum) or isinstance(v, dict) or v is None:
+        return "Unknown"
+    return _scalar_of([v])
+
+
+def _better(old: str | None, new: str) -> str:
+    """Junta duas observações do mesmo campo: o tipo conhecido vence `Unknown`."""
+    if not old:
+        return new
+    if "Unknown" in new and "Unknown" not in old:
+        return old
+    if "Unknown" in old and "Unknown" not in new:
+        return new
+    if {old.strip("[]"), new.strip("[]")} == {"Int", "Float"}:
+        return old.replace("Int", "Float")
+    return old
+
+
+@dataclass
+class FieldInfo:
+    type: str | None = None
+    args: dict[str, str] = field(default_factory=dict)
+
+
+class SchemaBuilder:
+    def __init__(self):
+        self.types: dict[str, dict[str, FieldInfo]] = defaultdict(dict)
+        self.unions: dict[str, set[str]] = defaultdict(set)
+        self.abstract: dict[str, set[str]] = defaultdict(set)  # condição de fragmento → concretos
+        self.op_count = 0
+
+    def add(self, op: CapturedOp) -> bool:
+        if not op.query:
+            return False
+        try:
+            doc = parse(op.query)
+        except GraphQLSyntaxError:
+            return False
+        operation = doc.operation(op.name)
+        if operation is None:
+            return False
+        root = {"query": "Query", "mutation": "Mutation", "subscription": "Subscription"}[operation.kind]
+        data = op.response.get("data") if isinstance(op.response, dict) else None
+        items = [data] if isinstance(data, dict) else []
+        self._walk(operation.selections, items, root, doc.fragments, operation.variables)
+        self.op_count += 1
+        return True
+
+    def _walk(self, sels, items, type_name, fragments, var_defs):
+        fields = self.types[type_name]
+        for sel in sels:
+            if isinstance(sel, Field):
+                if sel.name.startswith("__"):
+                    continue
+                self._field(sel, items, type_name, fields, fragments, var_defs)
+            elif isinstance(sel, (InlineFragment, FragmentSpread)):
+                if isinstance(sel, FragmentSpread):
+                    frag = fragments.get(sel.name)
+                    if frag is None:
+                        continue
+                    cond, sub = frag.type_condition, frag.selections
+                else:
+                    cond, sub = sel.type_condition, sel.selections
+                if not cond or cond == type_name:
+                    self._walk(sub, items, type_name, fragments, var_defs)
+                    continue
+                # Fragmento para outro tipo (interface/união ou outro concreto): só vale para
+                # os objetos que trouxeram os campos dele.
+                keys = {s.key for s in sub if isinstance(s, Field)}
+                applicable = [d for d in items if not keys or any(k in d for k in keys)]
+                if applicable:
+                    self.abstract[cond].add(type_name)
+                    self._walk(sub, applicable, type_name, fragments, var_defs)
+                elif not items:
+                    # Sem dados: documenta os campos no tipo da condição.
+                    self._walk(sub, [], cond, fragments, var_defs)
+
+    def _field(self, sel: Field, items, type_name, fields, fragments, var_defs):
+        fi = fields.setdefault(sel.name, FieldInfo())
+        for arg, val in sel.args.items():
+            t = var_defs.get(val.name, "Unknown") if isinstance(val, Var) else _literal_type(val)
+            fi.args[arg] = _better(fi.args.get(arg), t)
+
+        values = [d[sel.key] for d in items if isinstance(d, dict) and sel.key in d]
+        is_list = any(isinstance(v, list) for v in values)
+        flat = []
+        for v in values:
+            flat.extend(v if isinstance(v, list) else [v])
+
+        if sel.selections is None:
+            t = _scalar_of(flat)
+            fi.type = _better(fi.type, f"[{t}]" if is_list else t)
+            return
+
+        objs = [o for o in flat if isinstance(o, dict)]
+        typenames = sorted({o["__typename"] for o in objs if o.get("__typename")})
+        default = _pascal(_singular(sel.name) if is_list else sel.name)
+        if len(typenames) > 1:
+            child = f"{_pascal(sel.name)}Union"
+            self.unions[child].update(typenames)
+        elif typenames:
+            child = typenames[0]
+        elif fi.type:
+            child = fi.type.strip("[]")
+        else:
+            child = default
+        list_wrap = is_list or bool(fi.type and fi.type.startswith("["))
+        old = fi.type.strip("[]") if fi.type else None
+        if old in (None, "Unknown", child):
+            fi.type = f"[{child}]" if list_wrap else child
+        elif old in self.unions:
+            if child in self.unions:
+                self.unions[old].update(self.unions[child])
+            else:
+                self.unions[old].add(child)
+        elif child in self.unions:
+            self.unions[child].add(old)
+            fi.type = f"[{child}]" if list_wrap else child
+        else:
+            # Dois tipos-objeto diferentes no mesmo campo, em capturas diferentes → união.
+            u = f"{_pascal(sel.name)}Union"
+            self.unions[u].update({old, child})
+            fi.type = f"[{u}]" if list_wrap else u
+
+        groups: dict[str, list] = defaultdict(list)
+        for o in objs:
+            groups[o.get("__typename") or child].append(o)
+        if not groups:
+            groups[child] = []
+        for tname, group in groups.items():
+            if tname in self.unions:
+                continue
+            self._walk(sel.selections, group, tname, fragments, var_defs)
+
+    def to_sdl(self, header: str = "") -> str:
+        lines = [header.rstrip(), ""] if header else []
+        uses_unknown = False
+        roots = [t for t in ("Query", "Mutation", "Subscription") if t in self.types]
+        others = sorted(t for t in self.types if t not in roots and t not in self.unions)
+        for tname in roots + others:
+            fields = self.types[tname]
+            members = sorted(self.abstract.get(tname, ()))
+            if not fields:
+                continue
+            note = f"  # visto como fragmento em: {', '.join(members)}" if members else ""
+            lines.append(f"type {tname} {{{note}")
+            for fname, fi in sorted(fields.items()):
+                ftype = fi.type or "Unknown"
+                args = ""
+                if fi.args:
+                    args = "(" + ", ".join(f"{a}: {t}" for a, t in sorted(fi.args.items())) + ")"
+                uses_unknown |= "Unknown" in ftype or "Unknown" in args
+                lines.append(f"  {fname}{args}: {ftype}")
+            lines.append("}")
+            lines.append("")
+        for uname, members in sorted(self.unions.items()):
+            lines.append(f"union {uname} = {' | '.join(sorted(members))}")
+            lines.append("")
+        if uses_unknown:
+            lines.insert(len(header.splitlines()) + 1 if header else 0,
+                         "scalar Unknown  # tipo não observado (só null, enum ou input object)\n")
+        return "\n".join(lines).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------- introspecção
+
+INTROSPECTION_QUERY = """
+query IntrospectionQuery {
+  __schema {
+    queryType { name } mutationType { name } subscriptionType { name }
+    types { ...FullType }
+  }
+}
+fragment FullType on __Type {
+  kind name description
+  fields(includeDeprecated: true) {
+    name description args { ...InputValue } type { ...TypeRef } isDeprecated deprecationReason
+  }
+  inputFields { ...InputValue }
+  interfaces { ...TypeRef }
+  enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason }
+  possibleTypes { ...TypeRef }
+}
+fragment InputValue on __InputValue { name description type { ...TypeRef } defaultValue }
+fragment TypeRef on __Type {
+  kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name
+  ofType { kind name ofType { kind name ofType { kind name } } } } } } }
+}
+"""
+
+BUILTIN_SCALARS = {"String", "Int", "Float", "Boolean", "ID"}
+
+
+def _type_ref(t: dict) -> str:
+    if t["kind"] == "NON_NULL":
+        return _type_ref(t["ofType"]) + "!"
+    if t["kind"] == "LIST":
+        return "[" + _type_ref(t["ofType"]) + "]"
+    return t["name"]
+
+
+def _desc(d: str | None, indent: str) -> list[str]:
+    if not d:
+        return []
+    d = d.replace('"""', '\\"""')
+    return [f'{indent}"""{d}"""'] if "\n" not in d else [f'{indent}"""', *[indent + l for l in d.splitlines()], f'{indent}"""']
+
+
+def _args(args: list[dict]) -> str:
+    if not args:
+        return ""
+    parts = []
+    for a in args:
+        s = f"{a['name']}: {_type_ref(a['type'])}"
+        if a.get("defaultValue") is not None:
+            s += f" = {a['defaultValue']}"
+        parts.append(s)
+    return "(" + ", ".join(parts) + ")"
+
+
+def _deprecated(item: dict) -> str:
+    if not item.get("isDeprecated"):
+        return ""
+    reason = item.get("deprecationReason")
+    return f" @deprecated(reason: {json.dumps(reason)})" if reason else " @deprecated"
+
+
+def introspection_to_sdl(result: dict) -> str:
+    sch = result["data"]["__schema"] if "data" in result else result["__schema"]
+    out: list[str] = []
+    roots = {k: (sch.get(k) or {}).get("name") for k in ("queryType", "mutationType", "subscriptionType")}
+    std = roots["queryType"] in (None, "Query") and roots["mutationType"] in (None, "Mutation") \
+        and roots["subscriptionType"] in (None, "Subscription")
+    if not std:
+        out.append("schema {")
+        for k, op in (("queryType", "query"), ("mutationType", "mutation"), ("subscriptionType", "subscription")):
+            if roots[k]:
+                out.append(f"  {op}: {roots[k]}")
+        out += ["}", ""]
+    for t in sorted(sch["types"], key=lambda x: x["name"]):
+        name, kind = t["name"], t["kind"]
+        if name.startswith("__") or (kind == "SCALAR" and name in BUILTIN_SCALARS):
+            continue
+        out += _desc(t.get("description"), "")
+        if kind == "SCALAR":
+            out.append(f"scalar {name}")
+        elif kind == "UNION":
+            out.append(f"union {name} = " + " | ".join(p["name"] for p in t.get("possibleTypes") or []))
+        elif kind == "ENUM":
+            out.append(f"enum {name} {{")
+            for v in t.get("enumValues") or []:
+                out += _desc(v.get("description"), "  ")
+                out.append(f"  {v['name']}{_deprecated(v)}")
+            out.append("}")
+        elif kind == "INPUT_OBJECT":
+            out.append(f"input {name} {{")
+            for f in t.get("inputFields") or []:
+                out += _desc(f.get("description"), "  ")
+                dv = f" = {f['defaultValue']}" if f.get("defaultValue") is not None else ""
+                out.append(f"  {f['name']}: {_type_ref(f['type'])}{dv}")
+            out.append("}")
+        else:
+            word = "interface" if kind == "INTERFACE" else "type"
+            impl = t.get("interfaces") or []
+            impl_s = " implements " + " & ".join(i["name"] for i in impl) if impl else ""
+            out.append(f"{word} {name}{impl_s} {{")
+            for f in t.get("fields") or []:
+                out += _desc(f.get("description"), "  ")
+                out.append(f"  {f['name']}{_args(f.get('args'))}: {_type_ref(f['type'])}{_deprecated(f)}")
+            out.append("}")
+        out.append("")
+    return "\n".join(out).rstrip() + "\n"
+
+
+Poster = Callable[[str, dict, dict], Any]
+
+
+def http_post_json(url: str, body: dict, headers: dict) -> Any:
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode(), method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json", **headers},
+    )
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read().decode("utf-8", errors="replace"))
+
+
+# Headers de cliente que costumam ser exigidos pelo gateway e não são segredo.
+_CLIENT_HEADER_RE = re.compile(r"^(x-|apollo|apollographql-|nyt-|client-|graphql-)", re.I)
+
+
+def try_introspection(endpoint: str, sample_headers: dict, post: Poster = http_post_json) -> dict | None:
+    headers = {k: v for k, v in sample_headers.items()
+               if _CLIENT_HEADER_RE.match(k) and not is_sensitive_name(k) and v != MASK}
+    try:
+        result = post(endpoint, {"query": INTROSPECTION_QUERY, "operationName": "IntrospectionQuery"}, headers)
+    except Exception:
+        return None
+    if isinstance(result, dict) and isinstance(result.get("data"), dict) \
+            and isinstance(result["data"].get("__schema"), dict):
+        return result
+    return None
+
+
+# ---------------------------------------------------------------- plugin
+
+
+@dataclass
+class EndpointState:
+    url: str
+    ops: list[CapturedOp] = field(default_factory=list)
+    headers: dict = field(default_factory=dict)
+    introspection: dict | None = None
+    introspection_tried: bool = False
+
+
+@register
+class GraphQLPlugin(Plugin):
+    name = "graphql"
+    priority = 10
+
+    def __init__(self, introspect: bool = True, post: Poster = http_post_json, **options):
+        super().__init__(**options)
+        self.introspect = introspect
+        self.post = post
+        self.endpoints: dict[str, EndpointState] = {}
+
+    def detect(self, entry: dict) -> bool:
+        return is_graphql(entry)
+
+    def ingest(self, entries: list[dict]) -> None:
+        for e in entries:
+            for op in extract_ops(e):
+                st = self.endpoints.setdefault(op.endpoint, EndpointState(op.endpoint))
+                st.ops.append(op)
+                if not st.headers:
+                    st.headers = header_map(e["request"].get("headers"))
+        for st in self.endpoints.values():
+            if self.introspect and not st.introspection_tried:
+                st.introspection_tried = True
+                st.introspection = try_introspection(st.url, st.headers, self.post)
+
+    # ------------------------------------------------------------ análise por endpoint
+
+    @staticmethod
+    def resolve_hashes(ops: list[CapturedOp]) -> dict[str, str]:
+        """Queries persistidas automáticas (APQ): o cliente às vezes manda hash + texto uma vez."""
+        known = {}
+        for op in ops:
+            if op.sha256 and op.query:
+                known[op.sha256] = op.query
+        return known
+
+    def _operations_table(self, st: EndpointState) -> tuple[list[dict], list[dict]]:
+        known = self.resolve_hashes(st.ops)
+        named: dict[tuple, dict] = {}
+        persisted: dict[str, dict] = {}
+        for op in st.ops:
+            text = op.query or (known.get(op.sha256) if op.sha256 else None)
+            if text is None and op.sha256:
+                p = persisted.setdefault(op.sha256, {
+                    "sha256Hash": op.sha256,
+                    "operationName": op.name,
+                    "note": NO_QUERY_TEXT,
+                    "count": 0,
+                    "variables_examples": [],
+                    "response_shape": {},
+                })
+                p["count"] += 1
+                if op.variables is not None and len(p["variables_examples"]) < 3 \
+                        and op.variables not in p["variables_examples"]:
+                    p["variables_examples"].append(op.variables)
+                if op.response is not None:
+                    p["response_shape"] = js.merge(p["response_shape"], js.infer(op.response))
+                continue
+            key = (op.name, text)
+            row = named.setdefault(key, {
+                "operationName": op.name, "sha256Hash": op.sha256, "query": text,
+                "count": 0, "variables_examples": [],
+            })
+            row["count"] += 1
+            if op.variables is not None and len(row["variables_examples"]) < 3 \
+                    and op.variables not in row["variables_examples"]:
+                row["variables_examples"].append(op.variables)
+        return list(named.values()), list(persisted.values())
+
+    def reconstruct(self, st: EndpointState) -> SchemaBuilder:
+        known = self.resolve_hashes(st.ops)
+        b = SchemaBuilder()
+        for op in st.ops:
+            text = op.query or (known.get(op.sha256) if op.sha256 else None)
+            if text:
+                b.add(CapturedOp(op.endpoint, op.name, text, op.sha256, op.variables, op.response, op.status))
+        return b
+
+    def emit(self, out_dir: str) -> list[str]:
+        written = []
+        for url, st in sorted(self.endpoints.items()):
+            d = os.path.join(out_dir, "graphql-" + re.sub(r"[^A-Za-z0-9.-]+", "_", url.split("://", 1)[-1]).strip("_"))
+            os.makedirs(d, exist_ok=True)
+            ops, persisted = self._operations_table(st)
+
+            if st.introspection:
+                p = os.path.join(d, "schema.graphql")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(f"# Schema COMPLETO obtido por introspecção em {url}\n\n")
+                    f.write(introspection_to_sdl(st.introspection))
+                written.append(p)
+                p = os.path.join(d, "introspection.json")
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(st.introspection, f, indent=1, ensure_ascii=False)
+                written.append(p)
+            else:
+                b = self.reconstruct(st)
+                why = "introspecção recusada" if st.introspection_tried else "introspecção não tentada"
+                header = (
+                    f"# Schema PARCIAL reconstruído pelo apirev para {url}\n"
+                    f"# ({why}; {b.op_count} capturas com texto da query, {len(persisted)} queries só por hash)\n"
+                    "# Só contém o que o cliente pediu. Nulidade desconhecida: todos os campos anuláveis."
+                )
+                p = os.path.join(d, "schema.partial.graphql")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(b.to_sdl(header))
+                written.append(p)
+
+            p = os.path.join(d, "operations.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(ops, f, indent=1, ensure_ascii=False)
+            written.append(p)
+            if persisted:
+                p = os.path.join(d, "persisted_queries.json")
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(persisted, f, indent=1, ensure_ascii=False)
+                written.append(p)
+        return written
+
+    def summary(self) -> dict:
+        out = []
+        for url, st in sorted(self.endpoints.items()):
+            ops, persisted = self._operations_table(st)
+            out.append({
+                "endpoint": url,
+                "introspection": bool(st.introspection),
+                "operations": [{"name": o["operationName"], "count": o["count"],
+                                "variables": sorted((o["variables_examples"] or [{}])[0] or {})
+                                if isinstance((o["variables_examples"] or [{}])[0], dict) else []}
+                               for o in ops],
+                "persisted_hash_only": [{"sha256Hash": p["sha256Hash"], "name": p["operationName"],
+                                         "count": p["count"]} for p in persisted],
+            })
+        return {"endpoints": out}

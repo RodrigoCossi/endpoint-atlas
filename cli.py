@@ -1,0 +1,127 @@
+"""apirev — engenharia reversa de APIs de sites → OpenAPI 3 / GraphQL SDL.
+
+    apirev capture <url> [--profile roteiro.yaml] [--out site.har] [--headed] [--var k=v]
+    apirev analyze <har> [--out out/] [--no-introspect] [--llm]
+    apirev run <url>     (capture + analyze)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from core.har import load_masked  # noqa: E402
+from core.plugin import dispatch, registered  # noqa: E402
+
+
+def _vars(pairs):
+    out = {}
+    for p in pairs or []:
+        k, _, v = p.partition("=")
+        out[k] = v
+    return out
+
+
+def cmd_capture(args) -> dict:
+    from capture.playwright_explorer import capture, load_profile
+
+    result = capture(args.url, args.har, load_profile(args.profile), args.headed, _vars(args.var))
+    print(f"\nHAR salvo em {result['har']}")
+    return result
+
+
+def analyze(har: str, out_dir: str, introspect: bool = True, llm: bool = False, log=print) -> dict:
+    entries = load_masked(har)
+    plugins = []
+    for cls in registered():
+        opts = {"introspect": introspect} if cls.name == "graphql" else {}
+        plugins.append(cls(**opts))
+    claimed = dispatch(entries, plugins)
+
+    log(f"{len(entries)} requisições; " + ", ".join(f"{k}: {len(v)}" for k, v in claimed.items()))
+    summaries = {p.name: p.summary() for p in plugins}
+
+    if llm:
+        from llm.refine import apply_review, review
+
+        log("→ revisão com o Claude (Sonnet)…")
+        result = review(summaries)
+        rest = next((p for p in plugins if p.name == "rest"), None)
+        if rest is not None:
+            apply_review(rest, result)
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, "llm_review.json"), "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=1, ensure_ascii=False)
+        for issue in result.get("grouping_issues", []):
+            log(f"  agrupamento? {issue}")
+
+    written = []
+    for p in plugins:
+        written += p.emit(out_dir)
+    with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as f:
+        json.dump(summaries, f, indent=1, ensure_ascii=False)
+    written.append(os.path.join(out_dir, "summary.json"))
+
+    rest = summaries.get("rest", {}).get("endpoints", [])
+    gql = summaries.get("graphql", {}).get("endpoints", [])
+    log(f"\nREST: {len(rest)} endpoints em {len({e['host'] for e in rest})} hosts")
+    for e in sorted(rest, key=lambda e: -e["count"])[:25]:
+        log(f"{e['count']:4}  {e['method']:6} {e['host']}{e['path']}")
+    log(f"GraphQL: {len(gql)} endpoints")
+    for g in gql:
+        mode = "introspecção" if g["introspection"] else "reconstruído"
+        log(f"  {g['endpoint']}  ({mode}; {len(g['operations'])} operações, "
+            f"{len(g['persisted_hash_only'])} só por hash)")
+    log("\nArquivos:")
+    for w in written:
+        log(f"  {os.path.relpath(w)}")
+    return {"written": written, "summaries": summaries}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="apirev", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def capture_args(p):
+        p.add_argument("url", nargs="?", help="URL inicial (opcional se o roteiro tiver 'start')")
+        p.add_argument("--profile", help="roteiro de ações em YAML (ex.: profiles/nyt.yaml)")
+        p.add_argument("--har", default="capture.har", help="arquivo HAR de saída")
+        p.add_argument("--headed", action="store_true", help="abre a janela do navegador")
+        p.add_argument("--var", action="append", help="variável do roteiro, ex.: --var query=climate")
+
+    def analyze_args(p):
+        p.add_argument("--out", default="out", help="pasta de saída")
+        p.add_argument("--no-introspect", action="store_true",
+                       help="não manda a query de introspecção aos endpoints GraphQL")
+        p.add_argument("--llm", action="store_true",
+                       help="revisão opcional com o Claude (precisa de ANTHROPIC_API_KEY)")
+
+    p = sub.add_parser("capture", help="navega e grava um HAR")
+    capture_args(p)
+    p = sub.add_parser("analyze", help="lê um HAR e gera OpenAPI/SDL")
+    p.add_argument("har")
+    analyze_args(p)
+    p = sub.add_parser("run", help="capture + analyze")
+    capture_args(p)
+    analyze_args(p)
+
+    args = ap.parse_args(argv)
+    if args.cmd == "capture":
+        cmd_capture(args)
+    elif args.cmd == "analyze":
+        analyze(args.har, args.out, not args.no_introspect, args.llm)
+    else:
+        result = cmd_capture(args)
+        if result["blocked"]:
+            print("Análise feita mesmo assim sobre o que foi capturado antes do bloqueio.\n")
+        analyze(args.har, args.out, not args.no_introspect, args.llm)
+
+
+if __name__ == "__main__":
+    main()
