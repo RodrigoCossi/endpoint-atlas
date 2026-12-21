@@ -403,3 +403,16 @@ def test_explorer_novelty_collapses_sibling_paths():
     assert is_safe({"tag": "a", "text": "Videos", "href": "https://s.com/videos"})
     assert is_search_field({"tag": "input", "type": "search", "name": "", "placeholder": "", "text": ""})
     assert not is_search_field({"tag": "input", "type": "text", "name": "email", "placeholder": "", "text": ""})
+
+
+def test_report_site_data_cannot_break_out_of_script():
+    """A response value like "</script><script>…" must stay data inside the embedded OpenAPI JSON."""
+    import json, re
+    from core.report import build_report
+    evil = "</script><script>alert(1)</script> & \u2028"
+    doc = {"openapi": "3.0.3", "info": {"title": "t", "version": "1"},
+           "paths": {"/a": {"get": {"description": evil, "responses": {}}}}}
+    page = build_report("a.com", {"a.com": doc}, [], {})
+    assert "alert(1)</script>" not in page
+    spec = re.search(r"const specs = (.*?);\n", page).group(1)
+    assert json.loads(spec)["rest-0"]["paths"]["/a"]["get"]["description"] == evil

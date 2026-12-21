@@ -15,6 +15,12 @@ def _esc(s) -> str:
     return html.escape(str(s), quote=True)
 
 
+def _script_json(obj) -> str:
+    """JSON safe inside <script>: site data must not be able to close the tag ("</script>")."""
+    return (json.dumps(obj, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+            .replace("&", "\\u0026").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+
 def _ws_rows(groups: list[dict], direction: str) -> str:
     rows = []
     for g in groups:
@@ -196,7 +202,7 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
 {''.join(panels)}
 <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
 <script>
-  const specs = {json.dumps(rest_specs, ensure_ascii=False)};
+  const specs = {_script_json(rest_specs)};
   const loaded = {{}};
   function show(id) {{
     document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === id));
