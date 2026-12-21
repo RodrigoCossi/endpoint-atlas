@@ -194,3 +194,45 @@ def test_generated_openapi_is_valid(tmp_path):
     out = tmp_path / "out"
     cli.analyze(_write(tmp_path, "w.har", ents), str(out), introspect=False, log=lambda *a: None)
     validate(yaml.safe_load(open(out / "openapi-w.org.yaml")))
+
+
+# ---------------------------------------------------------------- componentes
+
+def test_repeated_objects_become_components():
+    from core.openapi import extract_components
+    author = {"id": 1, "name": "A", "url": "https://x.com/a"}
+    ents = [entry("https://x.com/api/articles/1", resp_body={"id": 1, "author": author, "editor": author}),
+            entry("https://x.com/api/videos/9", resp_body={"id": 9, "creator": author, "title": "v",
+                                                           "tags": ["a"]})]
+    p = RestPlugin()
+    p.ingest(ents)
+    doc = p.openapi_by_host()["x.com"]
+    validate(doc)
+    comps = doc["components"]["schemas"]
+    assert "Author" in comps and set(comps["Author"]["properties"]) == {"id", "name", "url"}
+    art = doc["paths"]["/api/articles/{articleId}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert art["properties"]["author"] == {"$ref": "#/components/schemas/Author"}
+    assert art["properties"]["editor"] == {"$ref": "#/components/schemas/Author"}
+    # idempotente e sem efeito quando não há repetição
+    single = {"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {}}
+    assert extract_components(single) == single
+
+
+def test_nullable_reference_uses_allof():
+    from core.openapi import extract_components
+    obj = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "integer"}}}
+    doc = {"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"get": {
+        "operationId": "getX", "responses": {"200": {"description": "ok", "content": {"application/json": {
+            "schema": {"type": "object", "properties": {"first": obj, "second": {**obj, "nullable": True}}}}}}}}}}}
+    out = extract_components(doc)
+    validate(out)
+    props = out["paths"]["/x"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+    assert props["second"] == {"allOf": [{"$ref": "#/components/schemas/First"}], "nullable": True}
+
+
+def test_component_named_after_common_parent():
+    url = {"page": "https://x/p", "revisions": "https://x/r", "edit": "https://x/e"}
+    p = RestPlugin()
+    p.ingest([entry("https://x.com/api/summary/abc", resp_body={"content_urls": {"desktop": url, "mobile": url}})])
+    comps = p.openapi_by_host()["x.com"]["components"]["schemas"]
+    assert list(comps) == ["ContentUrl"]

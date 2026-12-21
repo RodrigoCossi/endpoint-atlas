@@ -19,6 +19,7 @@ from core.har import (
     response_json,
     url_parts,
 )
+from core.openapi import extract_components
 from core.plugin import Plugin, register
 
 # ---------------------------------------------------------------- templates de caminho
@@ -504,7 +505,7 @@ class RestPlugin(Plugin):
             doc["paths"].setdefault(self._path_key(ep), {})[method.lower()] = self._operation(ep)
             if ep.security:
                 doc.setdefault("components", {}).setdefault("securitySchemes", {}).update(ep.security)
-        return docs
+        return {host: extract_components(doc) for host, doc in docs.items()}
 
     def emit(self, out_dir: str) -> list[str]:
         os.makedirs(out_dir, exist_ok=True)
