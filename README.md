@@ -1,8 +1,10 @@
-# apirev
+# Endpoint Atlas
 
-**Turn any website into documented APIs: browse it, and apirev writes the spec.**
+**AI-Powered API Reverse Engineering and Security Reconnaissance Toolkit**
 
-<p align="center"><img src="docs/images/architecture.svg" alt="apirev architecture: capture → HAR → masking → plugins → OpenAPI, GraphQL SDL, AsyncAPI, .proto, HTML report" width="100%"></p>
+**Turn any website into documented APIs: browse it, and Endpoint Atlas writes the spec.**
+
+<p align="center"><img src="docs/images/architecture.svg" alt="Endpoint Atlas architecture: capture → HAR → masking → plugins → OpenAPI, GraphQL SDL, AsyncAPI, .proto, HTML report" width="100%"></p>
 
 ## Why it exists
 
@@ -12,10 +14,10 @@ gRPC-web. If you want to build an integration, write tests, monitor a competitor
 audit what a site sends about you, or just understand how something works, the usual answer is hours
 in the DevTools Network tab, copying requests one by one and guessing at the schema.
 
-apirev does that work for you. You (or a robot, or Claude) use the site normally; apirev records
+Endpoint Atlas does that work for you. You (or a robot, or Claude) use the site normally; Endpoint Atlas records
 every request and response and **reconstructs the API from the traffic**:
 
-| Problem | What apirev gives you |
+| Problem | What Endpoint Atlas gives you |
 |---|---|
 | "Which endpoints does this site call, and with what parameters?" | An **OpenAPI 3** file per host: paths with `{id}` templates, query/body parameters, which are fixed and which vary, enums, formats, response schemas with real examples. Opens in Swagger UI, Postman, Insomnia, or any code generator. |
 | "It's GraphQL and introspection is turned off." | A **GraphQL SDL** rebuilt from the queries the client sent *and* from the responses, even for persisted queries that only travel as a hash. |
@@ -28,11 +30,13 @@ Everything ends up in a single **HTML report** you can browse and share.
 
 ## See it
 
+The screenshots below are historical captures from before the branding update; the displayed application name in those images may differ from the current name.
+
 **GraphQL with introspection refused (Twitch).** 18 operations, 17 of them hash-only persisted queries, typed from the responses:
 
 <img src="docs/images/report-graphql.png" alt="Report: Twitch GraphQL operations" width="100%">
 
-**REST endpoint with inferred parameters (Wikipedia).** apirev knows `limit` never changed across 30 calls and `q` always did:
+**REST endpoint with inferred parameters (Wikipedia).** Endpoint Atlas knows `limit` never changed across 30 calls and `q` always did:
 
 <img src="docs/images/report-rest-endpoint.png" alt="Report: Wikipedia search endpoint in Swagger UI" width="100%">
 
@@ -70,18 +74,20 @@ hand-written script.
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/playwright install chromium
 
-bin/apirev run --profile profiles/wikipedia.yaml --har wiki.har --out out/wiki   # capture + analysis
-bin/apirev capture https://site.com --har site.har                              # default script
-bin/apirev analyze a.har b.har --out out/ [--domain site.com] [--llm]           # several HARs combined
-bin/apirev login https://site.com             # you log into the site once, in a window; the session is saved
-bin/apirev run https://site.com --state site.com --har s.har                    # capture while logged in
+bin/endpoint-atlas run --profile profiles/wikipedia.yaml --har wiki.har --out out/wiki   # capture + analysis
+bin/endpoint-atlas capture https://site.com --har site.har                              # default script
+bin/endpoint-atlas analyze a.har b.har --out out/ [--domain site.com] [--llm]           # several HARs combined
+bin/endpoint-atlas login https://site.com             # you log into the site once, in a window; the session is saved
+bin/endpoint-atlas run https://site.com --state site.com --har s.har                    # capture while logged in
 .venv/bin/python -m pytest -q            # 99 tests (browser ones: -m "not browser" to skip)
 ```
 
+Existing saved sessions and the Claude OAuth token are still read from the previous configuration directory if no replacement exists. New sessions and captures use the Endpoint Atlas configuration and cache directories.
+
 ## Automatic explorer with Claude (`--explore N`)
 ```bash
-bin/apirev run https://www.twitch.tv/directory --explore 15 --har t.har --out out/twitch
-bin/apirev run https://site.com --explore 20 --goal "search and product pages"
+bin/endpoint-atlas run https://www.twitch.tv/directory --explore 15 --har t.har --out out/twitch
+bin/endpoint-atlas run https://site.com --explore 20 --goal "search and product pages"
 ```
 At each step Claude receives the page (URL, title, numbered list of clickable elements), the
 history (action → how many **new** endpoints it revealed) and the endpoints already seen, and picks an
@@ -102,15 +108,15 @@ manual script gave 18 operations and 45 types); Wikipedia → the same 3 endpoin
 **you** browse, with no automated browser, so it doesn't run into anti-bot checks and works while logged in.
 
 1. `chrome://extensions` → turn on **Developer mode** → **Load unpacked** → choose
-   `/root/Projects/apirev/extension`.
-2. In a terminal: `bin/apirev serve` (local service on 127.0.0.1:8765).
-3. Open the site, click the **apirev recorder** icon → **Record this tab**, browse, **Stop** →
-   **Analyze in apirev**. The report opens in a new tab. (Or **Download HAR** and `apirev analyze`.)
+   the `extension/` folder in your local clone.
+2. In a terminal: `bin/endpoint-atlas serve` (local service on 127.0.0.1:8765).
+3. Open the site, click the **Endpoint Atlas recorder** icon → **Record this tab**, browse, **Stop** →
+   **Analyze in Endpoint Atlas**. The report opens in a new tab. (Or **Download HAR** and `endpoint-atlas analyze`.)
 
 **Explore with Claude** (popup button, while recording): Claude clicks around your tab looking for
 new endpoints, like `--explore`, but in your real browser (logged in, no bot anti-bot checks).
 The extension observes the page in an isolated world (the site's JavaScript can't see it) and acts with real
-mouse and keyboard; every decision goes through `apirev serve`, which applies the same rules as `--explore` before
+mouse and keyboard; every decision goes through `endpoint-atlas serve`, which applies the same rules as `--explore` before
 returning the action. Tabs opened by its clicks are closed; don't touch the tab while it explores.
 Measured on Twitch (2026-12-21): 12 actions → 144 GraphQL operations and 2 WebSocket channels.
 
@@ -118,7 +124,7 @@ It uses Chrome's debugger (DevTools protocol, Network domain only): it gets resp
 WebSocket frames and the real bytes of binary bodies. That's why Chrome shows the "started
 debugging this browser" bar while recording; closing the bar stops the recording. Tabs opened from the
 recorded one are included. Chromium/Chrome only (Firefox has no `chrome.debugger` API).
-`apirev analyze` also reads HARs exported by DevTools ("Save all as HAR with content"),
+`endpoint-atlas analyze` also reads HARs exported by DevTools ("Save all as HAR with content"),
 including WebSocket.
 
 ## What ends up in `out/`
@@ -147,7 +153,7 @@ including WebSocket.
   (hash-only persisted queries still reveal types and fields, marked `# ← from response`).
 - **`--llm`** (Claude Sonnet): descriptions, parameter names and templates for paths seen once.
   Without an API key, it uses the Claude Code subscription (token from `claude setup-token` in
-  `~/.config/apirev/claude-oauth-token`). The model receives only a secret-free summary and has no tools.
+  `~/.config/endpoint-atlas/claude-oauth-token`). The model receives only a secret-free summary and has no tools.
 
 ## Capture
 YAML script: `goto`, `scroll`, `click`, `fill`, `follow_links` (really clicks: SPAs only call the API
@@ -156,8 +162,8 @@ on internal navigation), `hover_links` (previews and menus), `dismiss_banners` (
 mangles them) to `<har>.bodies.json` — both are read together with the HAR. Respects `robots.txt` on navigations (`--ignore-robots` to override). `run` analyzes only the
 site's domain (`--all-hosts` turns this off).
 
-**Logged-in session**: `apirev login <url>` opens the browser; you log into the site and close the tab. Cookies and
-localStorage are stored in `~/.config/apirev/state/<domain>.json` (mode 600, outside the repository);
+**Logged-in session**: `endpoint-atlas login <url>` opens the browser; you log into the site and close the tab. Cookies and
+localStorage are stored in `~/.config/endpoint-atlas/state/<domain>.json` (mode 600, outside the repository);
 `capture`/`run --state <name>` reuse them. Emails in responses become `user@example.com` in the examples.
 
 ## Security and limits
@@ -188,5 +194,5 @@ localStorage are stored in `~/.config/apirev/state/<domain>.json` (mode 600, out
 - `report.html` escapes everything that came from the site (including the OpenAPI JSON embedded in
   its script), so a response can't run JavaScript in the report.
 - Sites with anti-bot protection (e.g. DataDome on nytimes.com) block the automated browser; the capture
-  detects it, warns and stops. apirev does not bypass these protections.
+  detects it, warns and stops. Endpoint Atlas does not bypass these protections.
 - New API type = new module in `plugins/` with `@register`, `priority`, `detect/ingest/emit`.

@@ -783,7 +783,7 @@ class GraphQLPlugin(Plugin):
                 b = self.reconstruct(st)
                 why = "introspection refused" if st.introspection_tried else "introspection not attempted"
                 header = (
-                    f"# PARTIAL schema reconstructed by apirev for {url}\n"
+                    f"# PARTIAL schema reconstructed by Endpoint Atlas for {url}\n"
                     f"# ({why}; {b.op_count} captures with query text, {len(persisted)} hash-only queries,\n"
                     f"#  {len(set(b.response_only_ops))} of them with types inferred from the response alone)\n"
                     "# Only contains what the client requested. Nullability unknown: all fields nullable.\n"

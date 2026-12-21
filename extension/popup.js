@@ -29,8 +29,8 @@ async function refresh() {
   const st = await send("status");
   $("server").classList.toggle("on", !!st.server);
   $("server").classList.toggle("off", !st.server);
-  $("server").title = st.server ? "apirev serve is running on 127.0.0.1:8765"
-                                : "apirev serve is off: run bin/apirev serve";
+  $("server").title = st.server ? "Endpoint Atlas serve is running on 127.0.0.1:8765"
+                                : "Endpoint Atlas serve is off: run bin/endpoint-atlas serve";
   if (st.state === "recording") {
     show("recording");
     $("recSite").textContent = st.site;
@@ -108,7 +108,7 @@ $("sendBtn").onclick = async () => {
   $("sendBtn").disabled = true;
   $("sendBtn").lastChild.textContent = "Sending…";
   const r = await send("send", { options: { llm: $("optLlm").checked } });
-  $("sendBtn").lastChild.textContent = "Analyze in apirev";
+  $("sendBtn").lastChild.textContent = "Analyze in Endpoint Atlas";
   $("sendBtn").disabled = false;
   if (!r.ok) error("stoppedError", r.error);
 };

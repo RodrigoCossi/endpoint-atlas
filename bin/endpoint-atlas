@@ -1,4 +1,4 @@
 #!/bin/sh
-# Shortcut: `bin/apirev capture|analyze|run …` with the project's venv Python.
+# Shortcut: `bin/endpoint-atlas capture|analyze|run …` with the project's venv Python.
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 exec "$HERE/.venv/bin/python" "$HERE/cli.py" "$@"

@@ -1,6 +1,6 @@
 """Logged-in session: the user logs in to the site once, by hand, and captures reuse the session.
 
-The state (Playwright cookies + localStorage) lives in ~/.config/apirev/state/<name>.json, mode 600,
+The state (Playwright cookies + localStorage) lives in ~/.config/endpoint-atlas/state/<name>.json, mode 600,
 outside the repository. It is a credential: it never goes into an output HAR unmasked, nor to the LLM.
 """
 from __future__ import annotations
@@ -10,7 +10,8 @@ import os
 import re
 import time
 
-STATE_DIR = os.path.expanduser("~/.config/apirev/state")
+STATE_DIR = os.path.expanduser("~/.config/endpoint-atlas/state")
+LEGACY_STATE_DIR = os.path.expanduser("~/.config/apirev/state")  # read-only compatibility
 
 
 def state_path(name_or_path: str) -> str:
@@ -33,8 +34,12 @@ def write_state(state: dict, path: str) -> str:
 
 def load_state(name_or_path: str) -> str:
     path = state_path(name_or_path)
+    if not os.path.exists(path) and os.sep not in name_or_path and not name_or_path.endswith(".json"):
+        legacy = os.path.join(LEGACY_STATE_DIR, os.path.basename(path))
+        if os.path.isfile(legacy):
+            return legacy
     if not os.path.exists(path):
-        raise FileNotFoundError(f"session not found: {path} (run 'apirev login' first)")
+        raise FileNotFoundError(f"session not found: {path} (run 'endpoint-atlas login' first)")
     return path
 
 

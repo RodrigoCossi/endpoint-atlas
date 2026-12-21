@@ -4,7 +4,7 @@
 // WebSocket frames. CDP delivers both, plus the exact bytes of request bodies
 // (postDataEntries), which Playwright's HAR mangles when they are binary (gRPC-web).
 //
-// HAR extensions (the same as Chrome DevTools' "Save all as HAR", which apirev reads):
+// HAR extensions (the same as Chrome DevTools' "Save all as HAR", which Endpoint Atlas reads):
 //   _resourceType, _webSocketMessages [{type: send|receive, time, opcode, data}]
 //   request.postData._encoding = "base64" when the body is not valid UTF-8.
 
@@ -67,7 +67,7 @@ function postData(request) {
 
 function formParams(mimeType, text) {
   // HAR `params` for urlencoded forms, so readers that trust `params` see the fields too
-  // (apirev masks from both `params` and `text`).
+  // (Endpoint Atlas masks from both `params` and `text`).
   if (!/x-www-form-urlencoded/i.test(mimeType) || !text) return [];
   try {
     return [...new URLSearchParams(text)].map(([name, value]) => ({ name, value }));
@@ -86,7 +86,7 @@ export class HarBuilder {
     this.pending = new Set();
     this.stats = { requests: 0, api: 0, frames: 0, sockets: 0, hosts: new Set() };
     this.apiLog = [];            // API calls since the last read (for the explorer to measure novelty)
-    this.respLog = [];           // JSON API responses since the last read (apirev serve finds account data in them)
+    this.respLog = [];           // JSON API responses since the last read (Endpoint Atlas serve finds account data in them)
     this.lastActivity = Date.now();
   }
 
@@ -291,7 +291,7 @@ export class HarBuilder {
       });
     }
     entries.sort((a, b) => a.startedDateTime.localeCompare(b.startedDateTime));
-    return { log: { version: "1.2", creator: { name: "apirev recorder", version }, pages: [], entries } };
+    return { log: { version: "1.2", creator: { name: "Endpoint Atlas recorder", version }, pages: [], entries } };
   }
 
   summary() {

@@ -118,11 +118,11 @@ _ELEMENT_INFO_JS = r"""
   };
 """
 
-# Lists the visible interactive elements, tags each with data-apirev-id and returns only short text.
+# Lists the visible interactive elements, tags each with data-endpoint-atlas-id and returns only short text.
 SNAPSHOT_JS = r"""
 ({max}) => {
 """ + _ELEMENT_INFO_JS + r"""
-  document.querySelectorAll('[data-apirev-id]').forEach(e => e.removeAttribute('data-apirev-id'));
+  document.querySelectorAll('[data-endpoint-atlas-id]').forEach(e => e.removeAttribute('data-endpoint-atlas-id'));
   const sel = 'a[href], button, [role=button], [role=tab], [role=menuitem], [role=link], [role=option],' +
               '[role=switch], summary, [aria-expanded], input[type=search], input[type=text], input:not([type])';
   // checkVisibility also catches unrendered content (content-visibility, hidden=until-found,
@@ -143,7 +143,7 @@ SNAPSHOT_JS = r"""
     seen.add(key);
     out.push({ id: out.length, ...i, role: attr(e, 'role'), name: attr(e, 'name') || e.id || '',
                placeholder: attr(e, 'placeholder'), inView: inView(e) });
-    e.setAttribute('data-apirev-id', String(out.length - 1));
+    e.setAttribute('data-endpoint-atlas-id', String(out.length - 1));
   }
   return { url: location.href, title: document.title, elements: out };
 }
@@ -312,7 +312,7 @@ class ExploreState:
     new endpoints, builds the prompt, asks Claude and validates the answer.
 
     Used by the Playwright explorer (LLMExplorer, below) and by the browser extension, which
-    observes and clicks in the user's tab and queries this state through `apirev serve`.
+    observes and clicks in the user's tab and queries this state through `endpoint-atlas serve`.
     """
 
     def __init__(self, start_url: str, max_steps: int = 20, goal: str = "", robots_allowed=None,
@@ -532,7 +532,7 @@ class LLMExplorer:
         """The element tagged during observation, re-verified right before acting: same tag, text, link,
         effective type and form. If the page recreated it in the meantime, find it again by the same identity.
         Anything else aborts the action (ElementChanged)."""
-        loc = self.page.locator(f'[data-apirev-id="{el["id"]}"]').first
+        loc = self.page.locator(f'[data-endpoint-atlas-id="{el["id"]}"]').first
         if loc.count():
             now = loc.evaluate(IDENTITY_JS)
             diff = [k for k in IDENTITY_KEYS if k in el and now.get(k) != el[k]]
@@ -543,7 +543,7 @@ class LLMExplorer:
         fresh = self.page.evaluate(SNAPSHOT_JS, {"max": MAX_ELEMENTS * 3})["elements"]
         for f in fresh:
             if all(f.get(k) == el[k] for k in IDENTITY_KEYS if k in el) and is_safe(f):
-                return self.page.locator(f'[data-apirev-id="{f["id"]}"]').first
+                return self.page.locator(f'[data-endpoint-atlas-id="{f["id"]}"]').first
         raise LookupError("the element disappeared from the page")
 
     def act(self, action: dict, snap: dict) -> str:
