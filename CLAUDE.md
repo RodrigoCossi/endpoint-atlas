@@ -55,3 +55,8 @@ GitHub: RodrigoCossi/apirev, **private — never make it public**. Commits with 
   `Input.dispatchMouseEvent/KeyEvent`; decision and rules in `serve.py` `/explore/start|step` using
   `capture/llm_explorer.ExploreState` (the same brain as `--explore`). Only closes tabs opened during the
   explorer's action (`status.acting`), never the user's. Real Twitch: 12 actions → 144 operations. 99 tests.
+- English (2026-12-21): the whole project was translated at the user's request (code, output, extension UI,
+  docs, tests). Kept in Portuguese on purpose: `nyt_capture.py`, the Portuguese words in DENY_RE/SEARCH_RE/
+  DEFAULT_BANNERS (they match Portuguese page text), demo-site link "segredo". README has an intro +
+  `docs/images/` (architecture.svg, report/popup screenshots; regenerate from twitch.har/wikipedia.har with
+  Playwright, popup via `page.route` + mocked `chrome`) and a Mermaid diagram of the explorer.
