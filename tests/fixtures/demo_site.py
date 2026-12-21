@@ -1,6 +1,9 @@
 """Site de demonstração para o teste de integração: uma página cujo JavaScript chama uma API REST
 e uma GraphQL, com links para matérias, um botão "Show More" e um robots.txt que proíbe /secret."""
+import base64
+import hashlib
 import json
+import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -17,6 +20,16 @@ fetch('/graphql', {method:'POST', headers:{'content-type':'application/json'},
 fetch('/graphql', {method:'POST', headers:{'content-type':'application/json'},
   body: JSON.stringify({operationName:'Trending', variables:{}, extensions:{persistedQuery:{version:1, sha256Hash:'deadbeef'}}})});
 fetch('/api/v1/me');
+// gRPC-web: GetStory(field_1 = 101, field_2 = "en"), protobuf montado à mão
+const req = new Uint8Array([0x08, 101, 0x12, 2, 0x65, 0x6e, 0x18, 0xAC, 0x02, 0x22, 2, 0xff, 0xfe]);
+const framed = new Uint8Array(5 + req.length); framed[4] = req.length; framed.set(req, 5);
+fetch('/grpc/demo.v1.StoryService/GetStory', {method: 'POST', body: framed,
+  headers: {'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1'}});
+const ws = new WebSocket('ws://' + location.host + '/ws?client_id=web&session_token=wstok_55554444333');
+ws.onopen = () => {
+  ws.send(JSON.stringify({type: 'LISTEN', nonce: 'n1', data: {topics: ['video.123'], auth_token: 'tok_WS987654321'}}));
+  ws.send(JSON.stringify({type: 'PING'}));
+};
 function load(){ fetch('/api/v1/feed?page=2&lang=en'); }
 </script></body></html>"""
 
@@ -31,9 +44,48 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _websocket(self):
+        """WebSocket mínimo (RFC 6455) no estilo PubSub: responde LISTEN, PING e manda uma MESSAGE."""
+        key = self.headers["sec-websocket-key"]
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode())
+                                  .digest()).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.close_connection = True
+
+        def send(obj):
+            data = json.dumps(obj).encode()
+            self.wfile.write(bytes([0x81, len(data)]) + data if len(data) < 126
+                             else bytes([0x81, 126]) + struct.pack(">H", len(data)) + data)
+            self.wfile.flush()
+
+        for _ in range(2):
+            head = self.rfile.read(2)
+            if len(head) < 2:
+                return
+            n = head[1] & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", self.rfile.read(2))[0]
+            mask = self.rfile.read(4)
+            msg = json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(self.rfile.read(n))))
+            if msg["type"] == "LISTEN":
+                send({"type": "RESPONSE", "nonce": msg["nonce"], "error": ""})
+                send({"type": "MESSAGE", "data": {"topic": "video.123",
+                                                  "message": json.dumps({"viewers": 5, "stream_token": "st_11112222333"})}})
+                send({"type": "MESSAGE", "data": {"topic": "video.123", "message": json.dumps({"viewers": 7})}})
+            elif msg["type"] == "PING":
+                send({"type": "PONG"})
+        import time
+        time.sleep(1.5)
+
     def do_GET(self):
         p = urlparse(self.path).path
         Handler.visited.append(p)
+        if p == "/ws":
+            return self._websocket()
         if p == "/robots.txt":
             return self._send(b"User-agent: *\nDisallow: /secret\n", "text/plain")
         if p.startswith("/api/v1/stories/"):
@@ -50,8 +102,31 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(json.dumps({"items": [{"id": 1}], "next": None}).encode(), "application/json")
         return self._send(PAGE.encode(), "text/html")
 
+    def _grpc(self, raw: bytes):
+        """gRPC-web: devolve uma Story em protobuf (id, título, autor aninhado, tags repetidas, nota double)."""
+        def varint(n):
+            out = b""
+            while True:
+                b, n = n & 0x7F, n >> 7
+                out += bytes([b | (0x80 if n else 0)])
+                if not n:
+                    return out
+
+        def ld(num, data):
+            return varint(num << 3 | 2) + varint(len(data)) + data
+        sid = raw[6] if len(raw) > 6 else 0
+        author = ld(1, b"Ana Silva") + varint(2 << 3) + varint(3)
+        msg = (varint(1 << 3) + varint(sid) + ld(2, f"Story {sid}".encode()) + ld(3, author)
+               + ld(4, b"tech") + ld(4, b"ai") + varint(5 << 3 | 1) + struct.pack("<d", 4.5))
+        trailer = b"grpc-status:0\r\ngrpc-message:\r\n"
+        body = b"\x00" + struct.pack(">I", len(msg)) + msg + b"\x80" + struct.pack(">I", len(trailer)) + trailer
+        return self._send(body, "application/grpc-web+proto")
+
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        raw = self.rfile.read(int(self.headers["content-length"]))
+        if self.path.startswith("/grpc/"):
+            return self._grpc(raw)
+        body = json.loads(raw)
         if "__schema" in (body.get("query") or ""):
             return self._send(json.dumps({"errors": [{"message": "introspection disabled"}]}).encode(),
                               "application/json")

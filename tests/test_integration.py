@@ -25,6 +25,8 @@ def test_capture_and_analyze_local_site(tmp_path):
             {"scroll": 1},
             {"follow_links": {"pattern": r"/(story|secret)/\d+$", "max": 4, "scroll": 1}},
             {"goto": "/secret/2"},
+            {"goto": "/"},
+            {"pause": [2, 2]},
         ]}
         har = str(tmp_path / "demo.har")
         result = capture(url, har, profile, log=lambda *a: None)
@@ -53,7 +55,27 @@ def test_capture_and_analyze_local_site(tmp_path):
     persisted = json.load(open(out / gql_dir / "persisted_queries.json"))
     assert persisted[0]["operationName"] == "Trending"
 
+    # WebSocket: frames gravados ao lado do HAR, viram AsyncAPI, segredos mascarados
+    assert result["ws"] and os.path.exists(result["ws"])
+    ws_doc = yaml.safe_load(open(out / "asyncapi-127.0.0.1.yaml"))
+    ch = ws_doc["channels"]["/ws"]
+    sent = {r["$ref"].rsplit("/", 1)[1] for r in ch["publish"]["message"]["oneOf"]}
+    got = {r["$ref"].rsplit("/", 1)[1] for r in ch["subscribe"]["message"]["oneOf"]}
+    assert sent == {"ListenSent", "PingSent"} and got == {"Response", "Message", "Pong"}
+    assert ws_doc["components"]["messages"]["Message"]["summary"].endswith("type = MESSAGE")
+    assert set(ch["bindings"]["ws"]["query"]["properties"]) == {"client_id", "session_token"}
+
+    # gRPC-web: bytes do pedido recuperados do .bodies.json (o HAR os estraga); .proto compila
+    proto = open(out / "grpc-127.0.0.1.proto").read()
+    assert "rpc GetStory (GetStoryRequest) returns (GetStoryResponse);" in proto
+    assert "int64 field_3 = 3;  // ex: 300" in proto
+    assert "repeated string field_4 = 4;" in proto and "double field_5 = 5;" in proto
+
     report = open(out / "report.html").read()
+    assert "WebSocket" in report and "gRPC" in report
+    for secret in ("tok_WS987654321", "wstok_55554444333", "st_11112222333"):
+        for w in res["written"]:
+            assert secret not in open(w, errors="replace").read(), (secret, w)
     assert "Trending" in report and "/api/v1/stories/{storyId}" in report
     assert "tok_ABC123456789" not in report
 

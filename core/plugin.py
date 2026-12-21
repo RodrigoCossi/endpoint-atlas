@@ -15,6 +15,8 @@ class Plugin(ABC):
     name: str = "base"
     # Menor número = consultado antes. Plugins específicos (GraphQL) antes dos genéricos (REST).
     priority: int = 100
+    # False = também recebe tráfego que não é JSON (ex.: protobuf do gRPC-web).
+    json_only: bool = True
 
     def __init__(self, **options):
         self.options = options
@@ -46,7 +48,7 @@ def register(cls: type[Plugin]) -> type[Plugin]:
 
 def registered() -> list[type[Plugin]]:
     # Importa os plugins embutidos para que se registrem.
-    from plugins import graphql, rest  # noqa: F401
+    from plugins import graphql, grpcweb, rest  # noqa: F401
 
     return sorted(_REGISTRY.values(), key=lambda c: c.priority)
 
@@ -60,9 +62,10 @@ def dispatch(
     ordered = sorted(plugins, key=lambda p: p.priority)
     claimed: dict[str, list[dict]] = {p.name: [] for p in ordered}
     for e in entries:
-        if not prefilter(e):
-            continue
+        is_json = prefilter(e)
         for p in ordered:
+            if p.json_only and not is_json:
+                continue
             if p.detect(e):
                 claimed[p.name].append(e)
                 break

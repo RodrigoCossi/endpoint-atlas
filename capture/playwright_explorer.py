@@ -21,6 +21,9 @@ o apirev não tenta contornar proteções.
 """
 from __future__ import annotations
 
+import base64
+import json
+import os
 import random
 import re
 import time
@@ -280,6 +283,93 @@ class Explorer:
             fn(arg) if arg is not None else fn()
 
 
+# O HAR do Playwright não guarda frames de WebSocket; eles vão num arquivo ao lado (<har>.ws.json).
+WS_MAX_FRAMES = 2000      # por conexão
+WS_MAX_FRAME_BYTES = 64_000
+
+
+def ws_sidecar(har_path: str) -> str:
+    return har_path + ".ws.json"
+
+
+class SocketRecorder:
+    def __init__(self):
+        self.sockets: list[dict] = []
+
+    def attach(self, page):
+        page.on("websocket", self._on_socket)
+
+    def _on_socket(self, ws):
+        rec = {"url": ws.url, "opened": time.time(), "closed": None, "frames": [], "dropped": 0}
+        self.sockets.append(rec)
+
+        def add(direction):
+            def handler(payload):
+                if len(rec["frames"]) >= WS_MAX_FRAMES:
+                    rec["dropped"] += 1
+                    return
+                frame = {"dir": direction, "t": round(time.time() - rec["opened"], 3)}
+                if isinstance(payload, (bytes, bytearray)):
+                    frame["size"] = len(payload)
+                    frame["binary"] = base64.b64encode(bytes(payload[:WS_MAX_FRAME_BYTES])).decode()
+                else:
+                    frame["size"] = len(payload)
+                    frame["text"] = payload[:WS_MAX_FRAME_BYTES]
+                rec["frames"].append(frame)
+            return handler
+
+        ws.on("framesent", add("sent"))
+        ws.on("framereceived", add("received"))
+        ws.on("close", lambda *_: rec.update(closed=round(time.time() - rec["opened"], 3)))
+
+    def save(self, har_path: str) -> str | None:
+        path = ws_sidecar(har_path)
+        if not self.sockets:
+            if os.path.exists(path):
+                os.remove(path)  # sobra de uma captura anterior com o mesmo nome
+            return None
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "sockets": self.sockets}, f, ensure_ascii=False)
+        return path
+
+
+class BodyRecorder:
+    """O HAR do Playwright decodifica o corpo das requisições como UTF-8 e estraga binário (protobuf do
+    gRPC-web vira \ufffd). Aqui guardamos os bytes de verdade de todo corpo que não é UTF-8 válido."""
+    MAX = 256_000
+
+    def __init__(self):
+        self.bodies: list[dict] = []
+
+    def attach(self, page):
+        page.on("request", self._on_request)
+
+    def _on_request(self, request):
+        try:
+            buf = request.post_data_buffer
+        except Exception:
+            return
+        if not buf:
+            return
+        try:
+            buf.decode("utf-8")
+            return  # texto: o HAR guarda certo
+        except UnicodeDecodeError:
+            pass
+        self.bodies.append({"method": request.method, "url": request.url,
+                            "body": base64.b64encode(buf[:self.MAX]).decode()})
+
+    def save(self, har_path: str) -> str | None:
+        path = har_path + ".bodies.json"
+        if not self.bodies:
+            if os.path.exists(path):
+                os.remove(path)
+            return None
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "bodies": self.bodies}, f)
+        return path
+
+
 def capture(url: str, har_path: str, profile: dict | None = None, headed: bool = False,
             variables: dict | None = None, log=print, ignore_robots: bool = False,
             state: str | None = None) -> dict:
@@ -303,6 +393,10 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
             storage_state=state,  # caminho do login salvo por 'apirev login' (ou None)
         )
         page = context.new_page()
+        sockets = SocketRecorder()
+        sockets.attach(page)
+        bodies = BodyRecorder()
+        bodies.attach(page)
         robots = Robots(start, ignore=ignore_robots, log=log)
         explorer = Explorer(page, start, variables, log, robots)
         blocked = None
@@ -316,4 +410,9 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
             # O HAR só é escrito no disco quando o contexto fecha.
             context.close()
             browser.close()
-    return {"har": har_path, "blocked": blocked}
+    bodies.save(har_path)
+    ws_path = sockets.save(har_path)
+    if ws_path:
+        n = sum(len(s["frames"]) for s in sockets.sockets)
+        log(f"WebSocket: {len(sockets.sockets)} conexões, {n} mensagens → {ws_path}")
+    return {"har": har_path, "blocked": blocked, "ws": ws_path}

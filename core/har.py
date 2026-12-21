@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import os
 import re
 from typing import Any
 from urllib.parse import parse_qsl, urlparse
@@ -34,7 +35,7 @@ SENSITIVE_HEADERS = {
 
 # Nomes de campos/params/headers que parecem segredo (token, sessão, chave...).
 SENSITIVE_NAME_RE = re.compile(
-    r"(token|secret|passw|session|sess_id|sid$|^sid|auth|api[-_]?key|apikey|csrf|xsrf|signature|"
+    r"(token|secret|pass(?:w|code|phrase)|session|sess_id|sid$|^sid|auth|api[-_]?key|apikey|csrf|xsrf|signature|"
     r"^sig$|bearer|cookie|credential|private[-_]?key|integrity|device[-_]?id|client[-_]?session)",
     re.I,
 )
@@ -304,7 +305,135 @@ def scrub(entry: dict, secrets: set[str]) -> dict:
 def load_masked(path: str | list[str]) -> list[dict]:
     """Um ou vários HARs, mascarados. Os segredos são juntados de todos os arquivos antes da varredura,
     então um token visto num HAR também é apagado onde reaparecer em outro."""
+    return load_capture(path)[0]
+
+
+# ---------------------------------------------------------------- WebSocket (arquivo <har>.ws.json)
+
+
+def _nested_json(text: str) -> Any:
+    """JSON dentro de string JSON (ex.: PubSub manda `"message": "{\"x\": 1}"`)."""
+    if isinstance(text, str) and text[:1] in "{[":
+        try:
+            return json.loads(text)
+        except ValueError:
+            return None
+    return None
+
+
+def mask_json_deep(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: (MASK if is_sensitive_name(k) and not isinstance(v, (dict, list)) else mask_json_deep(v))
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_json_deep(v) for v in value]
+    inner = _nested_json(value)
+    if inner is not None:
+        return json.dumps(mask_json_deep(inner), ensure_ascii=False)
+    return value
+
+
+def _json_secrets_deep(value: Any, out: set[str]) -> None:
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if is_sensitive_name(k) and isinstance(v, (str, int)) and not isinstance(v, bool):
+                out.add(str(v))
+            else:
+                _json_secrets_deep(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _json_secrets_deep(v, out)
+    else:
+        inner = _nested_json(value)
+        if inner is not None:
+            _json_secrets_deep(inner, out)
+
+
+def load_sockets(har_path: str) -> list[dict]:
+    path = har_path + ".ws.json"
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return json.load(f).get("sockets") or []
+
+
+def ws_secrets(sockets: list[dict]) -> set[str]:
+    found: set[str] = set()
+    for sock in sockets:
+        for k, v in parse_qsl(urlparse(sock.get("url", "")).query, keep_blank_values=True):
+            if is_sensitive_name(k):
+                found.add(v)
+        for fr in sock.get("frames") or []:
+            data = _try_json(fr.get("text"))
+            if data is not None:
+                _json_secrets_deep(data, found)
+    return {s for s in found if _looks_secret(s)}
+
+
+def _scrub_text(text: str, secrets: set[str]) -> str:
+    for s in sorted(secrets, key=len, reverse=True):
+        if s in text:
+            text = text.replace(s, MASK)
+        enc = json.dumps(s, ensure_ascii=False)[1:-1]
+        if enc != s and enc in text:
+            text = text.replace(enc, MASK)
+    return text
+
+
+# Protocolos de texto (IRC, STOMP...): `PASS oauth:abc`, `AUTH x`, linhas `passcode:x`.
+_TEXT_CRED_RES = [
+    (re.compile(r"(?im)^((?:@\S+\s+)?(?::\S+\s+)?(?:PASS|AUTH|AUTHENTICATE|LOGIN)\s+)(\S.*?)(\r?)$"), r"\1***\3"),
+    (re.compile(r"(?i)\b(oauth:)[A-Za-z0-9_\-]+"), r"\1***"),
+]
+
+
+def _mask_text_protocol(text: str) -> str:
+    for rx, rep in _TEXT_CRED_RES:
+        text = rx.sub(rep, text)
+
+    def line(m):
+        return f"{m.group(1)}:{MASK}" if is_sensitive_name(m.group(1)) else m.group(0)
+    return re.sub(r"(?m)^([A-Za-z][\w-]*):(?!//)[^\r\n]*", line, text)
+
+
+def mask_socket(sock: dict, secrets: set[str]) -> dict:
+    out = {**sock, "url": _scrub_text(_mask_url(sock.get("url", "")), secrets), "frames": []}
+    for fr in sock.get("frames") or []:
+        fr = dict(fr)
+        if "text" in fr:
+            data = _try_json(fr["text"])
+            text = _mask_text_protocol(fr["text"]) if data is None else \
+                json.dumps(mask_json_deep(data), ensure_ascii=False)
+            fr["text"] = _scrub_text(text, secrets)
+        out["frames"].append(fr)
+    return out
+
+
+def restore_binary_bodies(entries: list[dict], har_path: str) -> list[dict]:
+    """Recoloca os bytes reais dos corpos binários (arquivo <har>.bodies.json, gravado na captura).
+
+    Casa por método + URL, na ordem em que apareceram. O corpo volta em base64 com `_encoding`.
+    """
+    path = har_path + ".bodies.json"
+    if not os.path.exists(path):
+        return entries
+    with open(path, encoding="utf-8") as f:
+        queue: dict[tuple, list] = {}
+        for b in json.load(f).get("bodies") or []:
+            queue.setdefault((b["method"], b["url"]), []).append(b["body"])
+    for e in entries:
+        req = e["request"]
+        q = queue.get((req.get("method"), req.get("url")))
+        if q and req.get("postData") is not None:
+            req["postData"]["text"] = q.pop(0)
+            req["postData"]["_encoding"] = "base64"
+    return entries
+
+
+def load_capture(path: str | list[str]) -> tuple[list[dict], list[dict]]:
+    """HARs + frames de WebSocket gravados ao lado, tudo mascarado com o mesmo conjunto de segredos."""
     paths = [path] if isinstance(path, str) else list(path)
-    raw = [e for p in paths for e in load_entries(p)]
-    secrets = collect_secrets(raw)
-    return [scrub(mask_entry(e), secrets) for e in raw]
+    raw = [e for p in paths for e in restore_binary_bodies(load_entries(p), p)]
+    sockets = [s for p in paths for s in load_sockets(p)]
+    secrets = collect_secrets(raw) | ws_secrets(sockets)
+    return [scrub(mask_entry(e), secrets) for e in raw], [mask_socket(s, secrets) for s in sockets]

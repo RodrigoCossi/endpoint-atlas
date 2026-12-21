@@ -1,7 +1,8 @@
 # apirev
 
 Engenharia reversa de APIs privadas de sites a partir do tráfego do navegador (projeto de estudo).
-Captura com Playwright → HAR → plugins → **OpenAPI 3** (REST) e **GraphQL SDL**, mais um relatório HTML.
+Captura com Playwright → HAR (+ frames de WebSocket e corpos binários) → plugins → **OpenAPI 3** (REST),
+**GraphQL SDL**, **AsyncAPI 2.6** (WebSocket) e **.proto** (gRPC-web), mais um relatório HTML.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -10,13 +11,20 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 bin/apirev run --profile profiles/wikipedia.yaml --har wiki.har --out out/wiki   # captura + análise
 bin/apirev capture https://site.com --har site.har                              # roteiro padrão
 bin/apirev analyze a.har b.har --out out/ [--domain site.com] [--llm]           # vários HARs somados
-.venv/bin/python -m pytest -q            # 83 testes (o de navegador: -m "not browser" para pular)
+bin/apirev login https://site.com             # você entra no site uma vez, numa janela; a sessão fica salva
+bin/apirev run https://site.com --state site.com --har s.har                    # captura já logado
+.venv/bin/python -m pytest -q            # 93 testes (os de navegador: -m "not browser" para pular)
 ```
 
 ## O que sai em `out/`
 - `report.html` — tudo numa página: Swagger UI por host REST e, por endpoint GraphQL, schema,
   operações e queries persistidas. Abre em qualquer navegador (o visual do Swagger vem da CDN).
-- `openapi-<host>.yaml` — OpenAPI 3.0.3 válido (checado com `openapi-spec-validator` nos testes).
+- `openapi-<host>.yaml` — OpenAPI 3.0.3 válido (checado com `openapi-spec-validator` nos testes);
+  objetos repetidos viram `components/schemas` + `$ref`.
+- `asyncapi-<host>.yaml` — WebSocket: um canal por URL, mensagens por direção agrupadas pelo campo de
+  tipo (`type`, `op`, `event`, `method`...) ou pelo comando em protocolos de texto (IRC, STOMP).
+- `grpc-<host>.proto` — gRPC-web: serviços e métodos pelo caminho, mensagens decodificadas sem schema
+  (números de campo e tipos de fio reais; nomes `field_N` inventados). Compila com `protoc`.
 - `graphql-<endpoint>/` — `schema.graphql` (introspecção) ou `schema.partial.graphql` (reconstruído),
   `operations.json`, `persisted_queries.json`.
 - `summary.json`; `llm_review.json` com `--llm`.
@@ -38,12 +46,19 @@ bin/apirev analyze a.har b.har --out out/ [--domain site.com] [--llm]           
 ## Captura
 Roteiro YAML: `goto`, `scroll`, `click`, `fill`, `follow_links` (clica de verdade: SPAs só chamam a API
 na navegação interna), `hover_links` (prévias e menus), `dismiss_banners` (recusa consentimento),
-`pause`. Respeita o `robots.txt` nas navegações (`--ignore-robots` para forçar). `run` analisa só o
+`pause`. WebSocket: os frames vão para `<har>.ws.json`; corpos binários de requisição (o HAR do
+Playwright os estraga) para `<har>.bodies.json` — os dois são lidos junto com o HAR. Respeita o `robots.txt` nas navegações (`--ignore-robots` para forçar). `run` analisa só o
 domínio do site (`--all-hosts` desliga).
+
+**Sessão logada**: `apirev login <url>` abre o navegador; você entra no site e fecha a aba. Cookies e
+localStorage ficam em `~/.config/apirev/state/<domínio>.json` (modo 600, fora do repositório);
+`capture`/`run --state <nome>` reaproveitam. E-mails nas respostas viram `user@example.com` nos exemplos.
 
 ## Segurança e limites
 - Segredos viram `***` em duas camadas: pelo nome (headers, cookies, query, JSON) e pelo valor
-  (o mesmo token reaparecendo em qualquer lugar). `*.har` e `out/` nunca entram no git.
+  (o mesmo token reaparecendo em qualquer lugar), inclusive em frames de WebSocket (JSON aninhado em
+  string, `PASS oauth:…` do IRC, `passcode:` do STOMP). `*.har`, `*.ws.json`, `*.bodies.json` e `out/`
+  nunca entram no git.
 - Sites com anti-bot (ex.: DataDome no nytimes.com) bloqueiam o navegador automatizado; a captura
   detecta, avisa e para. O apirev não contorna essas proteções.
 - Novo tipo de API = novo módulo em `plugins/` com `@register`, `priority`, `detect/ingest/emit`.

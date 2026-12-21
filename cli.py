@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from core.har import load_masked  # noqa: E402
+from core.har import load_capture  # noqa: E402
 from core.plugin import dispatch, registered  # noqa: E402
 
 
@@ -60,10 +60,11 @@ def in_domain(entry: dict, domain: str) -> bool:
 
 def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bool = False, log=print,
             domain: str | None = None, llm_backend: str = "auto") -> dict:
-    entries = load_masked(har)
+    entries, sockets = load_capture(har)
     if domain:
         total = len(entries)
         entries = [e for e in entries if in_domain(e, domain)]
+        sockets = [s for s in sockets if in_domain({"request": {"url": s["url"]}}, domain)]
         log(f"Filtro de domínio {domain}: {len(entries)} de {total} requisições ficam "
             "(anúncios e rastreadores de terceiros saem).")
     plugins = []
@@ -93,9 +94,17 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
             log(f"  agrupamento? {issue}")
         summaries = {p.name: p.summary() for p in plugins}  # reflete templates e nomes revisados
 
+    from plugins.websocket import WebSocketAnalyzer
+
+    ws = WebSocketAnalyzer()
+    ws.ingest(sockets)
+    if sockets:
+        summaries["websocket"] = ws.summary()
+
     written = [llm_file] if llm else []
     for p in plugins:
         written += p.emit(out_dir)
+    written += ws.emit(out_dir)
     with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summaries, f, indent=1, ensure_ascii=False)
     written.append(os.path.join(out_dir, "summary.json"))
@@ -111,11 +120,15 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
         "rest_endpoints": sum(len(v) for d in docs.values() for v in d["paths"].values()),
         "graphql_ops": sum(len(g["operations"]) + len(g["persisted"]) for g in gql_report),
         "llm": llm,
+        "ws_channels": len(ws.channels),
     }
+    grpc_p = next((p for p in plugins if p.name == "grpc-web"), None)
+    stats["grpc_methods"] = len(grpc_p.methods) if grpc_p else 0
     site = domain or (sorted(docs)[0] if docs else "captura")
     report_path = os.path.join(out_dir, "report.html")
     with open(report_path, "w", encoding="utf-8") as f:
-        f.write(build_report(site, docs, gql_report, stats))
+        f.write(build_report(site, docs, gql_report, stats, ws.report(),
+                             grpc_p.report() if grpc_p else []))
     written.append(report_path)
 
     rest = summaries.get("rest", {}).get("endpoints", [])
@@ -128,6 +141,15 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
         mode = "introspecção" if g["introspection"] else "reconstruído"
         log(f"  {g['endpoint']}  ({mode}; {len(g['operations'])} operações, "
             f"{len(g['persisted_hash_only'])} só por hash)")
+    if grpc_p and grpc_p.methods:
+        log(f"gRPC-web: {len(grpc_p.methods)} métodos")
+        for (h, svc, meth), m in sorted(grpc_p.methods.items()):
+            log(f"  {m.count:4}  {h}/{svc}/{meth}")
+    if ws.channels:
+        log(f"WebSocket: {len(ws.channels)} canais")
+        for ch in ws.summary()["channels"]:
+            types = ", ".join(f"{g['name']}×{g['count']}" for g in ch["sent"] + ch["received"])
+            log(f"  {ch['host']}{ch['path']}  ({ch['connections']} conexões; {types[:200]})")
     log("\nArquivos:")
     for w in written:
         log(f"  {os.path.relpath(w)}")

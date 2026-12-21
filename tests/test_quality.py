@@ -257,3 +257,111 @@ def test_emails_are_not_copied_into_examples():
     sch = infer_many([{"email": "ana.silva@corp.example"}])
     assert sch["properties"]["email"]["example"] == "user@example.com"
     assert trim_example({"bio": "fale com ana@corp.example"}) == {"bio": "fale com user@example.com"}
+
+
+def test_websocket_frames_masked_and_grouped(tmp_path):
+    from core.har import load_capture
+    from plugins.websocket import WebSocketAnalyzer, find_type_key
+
+    h = tmp_path / "s.har"
+    h.write_text(json.dumps(har([entry("https://x.example.com/api/a", resp_body={"ok": 1})])))
+    inner = json.dumps({"viewers": 3, "access_token": "at_99887766554"})
+    frames = [
+        {"dir": "sent", "text": json.dumps({"type": "LISTEN", "data": {"auth_token": "tok_123456789"}})},
+        {"dir": "sent", "text": json.dumps({"type": "PING"})},
+        {"dir": "received", "text": json.dumps({"type": "MESSAGE", "data": {"message": inner}})},
+        {"dir": "received", "text": json.dumps({"type": "MESSAGE", "data": {"message": inner}})},
+        {"dir": "received", "text": "echo tok_123456789"},
+    ]
+    (tmp_path / "s.har.ws.json").write_text(json.dumps({"version": 1, "sockets": [
+        {"url": "wss://ws.example.com/v1?session_token=wst_1234567890", "frames": frames}]}))
+    entries, sockets = load_capture(str(h))
+    text = json.dumps(sockets)
+    for secret in ("tok_123456789", "at_99887766554", "wst_1234567890"):
+        assert secret not in text
+    assert len(entries) == 1
+
+    w = WebSocketAnalyzer()
+    w.ingest(sockets)
+    doc = w.asyncapi_by_host()["ws.example.com"]
+    msgs = doc["components"]["messages"]
+    assert {"ListenSent", "PingSent", "Message", "Text"} <= set(msgs)
+    assert msgs["Message"]["payload"]["properties"]["type"] == {"type": "string", "const": "MESSAGE"}
+    assert "nullable" not in json.dumps(doc) and "example\"" not in json.dumps(doc)
+
+    assert find_type_key([{"jsonrpc": "2.0", "method": "a", "id": 1}, {"jsonrpc": "2.0", "method": "b"}]) == "method"
+    # campo com um valor diferente em cada mensagem é dado, não tipo
+    assert find_type_key([{"id": str(i), "kind": "x"} for i in range(10)]) == "kind"
+    assert find_type_key([{"t": str(i)} for i in range(10)]) is None
+
+
+# ---------------------------------------------------------------- gRPC-web
+
+
+def _varint(n):
+    out = b""
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out += bytes([b | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def _ld(num, data):
+    return _varint(num << 3 | 2) + _varint(len(data)) + data
+
+
+def _grpc_entry(path, req_msg, resp_msg, status="0"):
+    import base64
+    import struct
+    frame = lambda flag, m: bytes([flag]) + struct.pack(">I", len(m)) + m  # noqa: E731
+    trailer = f"grpc-status:{status}\r\n".encode()
+    e = entry("https://api.example.com" + path, method="POST",
+              req_headers={"content-type": "application/grpc-web+proto"})
+    e["request"]["postData"] = {"mimeType": "application/grpc-web+proto",
+                                "text": base64.b64encode(frame(0, req_msg)).decode(), "_encoding": "base64"}
+    e["response"]["content"] = {"mimeType": "application/grpc-web+proto", "encoding": "base64",
+                                "text": base64.b64encode(frame(0, resp_msg) + frame(0x80, trailer)).decode()}
+    return e
+
+
+def test_grpc_web_reconstructs_proto(tmp_path):
+    import struct
+    from core.plugin import dispatch
+    from plugins.grpcweb import GrpcWebPlugin
+
+    user = _ld(1, b"Ana") + _varint(2 << 3) + _varint(1)
+    resp = _varint(1 << 3) + _varint(300) + _ld(2, user) + _ld(3, b"a") + _ld(3, b"b") \
+        + _varint(4 << 3 | 1) + struct.pack("<d", 2.5) + _ld(5, b"tok_ABCDEF0123456789xyz")
+    entries = [_grpc_entry("/acme.v1.Users/Get", _varint(1 << 3) + _varint(7), resp),
+               _grpc_entry("/acme.v1.Users/Get", _varint(1 << 3) + _varint(8), resp, status="5")]
+    g = GrpcWebPlugin()
+    claimed = dispatch(entries, [g])
+    assert len(claimed["grpc-web"]) == 2   # passou mesmo sem ser JSON
+    proto = g.to_proto("api.example.com")
+    assert "package acme.v1;" in proto and "rpc Get (GetRequest) returns (GetResponse);" in proto
+    assert "grpc-status 0×1, grpc-status 5×1" in proto
+    assert "GetResponseField2 field_2 = 2;" in proto
+    assert "repeated string field_3 = 3;" in proto
+    assert "double field_4 = 4;" in proto
+    assert "bool field_2 = 2;" in proto            # só 0/1 vistos
+    assert "tok_ABCDEF0123456789xyz" not in proto  # cara de token: exemplo mascarado
+
+    pytest.importorskip("grpc_tools")
+    from grpc_tools import protoc
+    (tmp_path / "x.proto").write_text(proto)
+    assert protoc.main(["protoc", f"-I{tmp_path}", f"--python_out={tmp_path}", str(tmp_path / "x.proto")]) == 0
+
+
+def test_short_text_is_not_mistaken_for_message():
+    from plugins.grpcweb import classify_block
+    assert classify_block(b"hi", 0) == "string"          # também é protobuf válido por acaso
+    assert classify_block(_ld(1, b"Ana Silva"), 0) == "message"
+    assert classify_block(b"\xff\xfe\x00", 0) == "bytes"
+
+
+def test_lossy_har_body_is_not_decoded():
+    from plugins.grpcweb import body_bytes
+    e = entry("https://api.example.com/a.B/C", method="POST")
+    e["request"]["postData"] = {"mimeType": "application/grpc-web+proto", "text": "\x00\x00\ufffd"}
+    assert body_bytes(e, "request") is None

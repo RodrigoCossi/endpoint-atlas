@@ -15,8 +15,25 @@ def _esc(s) -> str:
     return html.escape(str(s), quote=True)
 
 
-def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], stats: dict) -> str:
-    """openapi_docs: host → documento. graphql: [{endpoint, sdl, operations, persisted, mode}]."""
+def _ws_rows(groups: list[dict], direction: str) -> str:
+    rows = []
+    for g in groups:
+        ex = "" if g["example"] is None else json.dumps(g["example"], ensure_ascii=False, indent=1)
+        kind = f"<code>{_esc(g['type_key'])} = {_esc(g['type_value'])}</code>" if g.get("type_value") else \
+            f"<span class='muted'>{_esc(g['kind'])}</span>"
+        rows.append(
+            f"<tr><td><span class='dir {direction}'>{'→ envia' if direction == 'sent' else '← recebe'}</span></td>"
+            f"<td><code>{_esc(g['name'])}</code></td><td>{kind}</td><td>{g['count']}</td>"
+            f"<td>{'<details><summary>exemplo</summary><pre>' + _esc(ex) + '</pre></details>' if ex else ''}</td></tr>")
+    return "\n".join(rows)
+
+
+def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], stats: dict,
+                 websockets: list[dict] | None = None, grpc: list[dict] | None = None) -> str:
+    """openapi_docs: host → documento. graphql: [{endpoint, sdl, operations, persisted, mode}].
+    websockets: [{url, connections, query, sent, received}] (WebSocketAnalyzer.report())."""
+    websockets = websockets or []
+    grpc = grpc or []
     tabs = []
     for host in sorted(openapi_docs):
         n = sum(len(v) for v in openapi_docs[host]["paths"].values())
@@ -25,6 +42,11 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
         n = len(g["operations"]) + len(g["persisted"])
         tabs.append({"id": f"gql-{len(tabs)}", "kind": "GraphQL", "label": g["endpoint"].split("://", 1)[-1],
                      "count": n})
+    for w in websockets:
+        tabs.append({"id": f"ws-{len(tabs)}", "kind": "WS", "label": w["url"].split("://", 1)[-1],
+                     "count": len(w["sent"]) + len(w["received"])})
+    for g in grpc:
+        tabs.append({"id": f"grpc-{len(tabs)}", "kind": "gRPC", "label": g["host"], "count": len(g["methods"])})
 
     nav = "\n".join(
         f'<button class="tab" data-tab="{t["id"]}"><span class="kind {t["kind"].lower()}">{t["kind"]}</span>'
@@ -73,10 +95,48 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
   </div>
 </section>""")
 
+    for w in websockets:
+        tid = tabs[i]["id"]
+        i += 1
+        rows = _ws_rows(w["sent"], "sent") + "\n" + _ws_rows(w["received"], "received")
+        q = (" Parâmetros na URL: " + ", ".join(f"<code>{_esc(k)}</code>" for k in w["query"]) + ".") if w["query"] else ""
+        panels.append(f"""<section class="panel" id="{tid}">
+  <div class="gql">
+    <h2>{_esc(w['url'])}</h2>
+    <p class="muted">WebSocket: {w['connections']} conexão(ões) vista(s).{q} Mensagens agrupadas pelo campo que
+       indica o tipo; o schema completo de cada uma está no <code>asyncapi-*.yaml</code>.</p>
+    <table><thead><tr><th>direção</th><th>mensagem</th><th>tipo</th><th>vezes</th><th></th></tr></thead>
+    <tbody>{rows}</tbody></table>
+  </div>
+</section>""")
+
+    for g in grpc:
+        tid = tabs[i]["id"]
+        i += 1
+        rows = "\n".join(
+            f"<tr><td><code>{_esc(m.service)}/{_esc(m.method)}</code></td><td>{m.count}</td>"
+            f"<td>{len(m.request.fields)} → {len(m.response.fields)}</td>"
+            f"<td>{'stream' if m.streaming else 'unário'}</td>"
+            f"<td>{_esc(', '.join(f'{k}×{v}' for k, v in sorted(m.statuses.items())))}</td></tr>"
+            for m in g["methods"])
+        panels.append(f"""<section class="panel" id="{tid}">
+  <div class="gql">
+    <h2>{_esc(g['host'])}</h2>
+    <p class="muted">gRPC-web: protobuf binário decodificado sem o .proto original. Números de campo e tipos de fio
+       são os vistos no tráfego; os nomes (<code>field_N</code>) são inventados.</p>
+    <table><thead><tr><th>método</th><th>vezes</th><th>campos (pedido → resposta)</th><th>modo</th><th>grpc-status</th></tr></thead>
+    <tbody>{rows}</tbody></table>
+    <h3>.proto reconstruído</h3>
+    <pre class="sdl">{_esc(g['proto'])}</pre>
+  </div>
+</section>""")
+
     chips = "".join(f'<span class="chip">{c}</span>' for c in [
         f"<b>{stats.get('requests', 0)}</b> requisições analisadas",
         f"<b>{stats.get('rest_endpoints', 0)}</b> endpoints REST",
         f"<b>{stats.get('graphql_ops', 0)}</b> operações GraphQL",
+        *([f"<b>{stats['ws_channels']}</b> canais WebSocket"] if stats.get("ws_channels") else []),
+        *([f"<b>{stats['grpc_methods']}</b> métodos gRPC-web"] if stats.get("grpc_methods") else []),
         "revisado pelo <b>Claude</b>" if stats.get("llm") else "sem revisão por LLM",
         "cookies e tokens <b>mascarados</b>",
     ])
@@ -87,7 +147,7 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
 <title>apirev · {_esc(site)}</title>
 <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
 <style>
-  :root {{ --bg:#f6f7f9; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --rest:#2563eb; --gql:#db2777; }}
+  :root {{ --bg:#f6f7f9; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --rest:#2563eb; --gql:#db2777; --ws:#059669; }}
   * {{ box-sizing:border-box; }}
   body {{ margin:0; background:var(--bg); color:var(--ink);
          font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }}
@@ -105,6 +165,9 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
   .tab.on {{ border-color:var(--ink); box-shadow:0 1px 0 var(--ink); }}
   .kind {{ font-size:11px; font-weight:700; padding:2px 7px; border-radius:6px; color:#fff; }}
   .kind.rest {{ background:var(--rest); }} .kind.graphql {{ background:var(--gql); }}
+  .kind.ws {{ background:var(--ws); }} .kind.grpc {{ background:#7c3aed; }}
+  .dir {{ font-size:12px; font-weight:600; white-space:nowrap; }}
+  .dir.sent {{ color:var(--rest); }} .dir.received {{ color:var(--ws); }}
   .cnt {{ font-size:12px; color:var(--muted); }}
   .panel {{ display:none; max-width:1120px; margin:0 auto; padding:8px 12px 48px; }}
   .panel.on {{ display:block; }}

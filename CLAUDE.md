@@ -31,3 +31,10 @@ GitHub: RodrigoCossi/apirev, **privado — nunca tornar público**. Commits com 
   formulário, vários HARs, GraphQL deduzido de respostas (Twitch: 5→45 tipos), `path_template` do LLM
   (só aplicado se casar com os caminhos vistos), `report.html`, `robots.txt` respeitado, `hover_links`,
   `bin/apirev`, teste de integração com site local (`tests/fixtures/demo_site.py`). 83 testes.
+- "keep fixing" (2026-12-21): `core/openapi.py` (objetos repetidos → components + $ref, nome pelo pai em
+  comum); `apirev login` + `--state` (`capture/session.py`, estado em `~/.config/apirev/state/`, 600);
+  WebSocket → AsyncAPI 2.6 (`plugins/websocket.py`, frames em `<har>.ws.json`; Twitch só abre o chat IRC);
+  gRPC-web → .proto (`plugins/grpcweb.py`, `json_only = False` no dispatch). Armadilha: o HAR do
+  Playwright decodifica corpo binário de requisição como UTF-8 (bytes ≥ 0x80 viram \ufffd); por isso
+  `<har>.bodies.json` guarda os bytes reais. AsyncAPI validado contra o JSON Schema oficial 2.6.0 (fora
+  dos testes); `.proto` compilado com `grpc_tools.protoc` no teste. 93 testes.
