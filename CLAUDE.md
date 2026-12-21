@@ -69,3 +69,9 @@ GitHub: RodrigoCossi/apirev, **private — never make it public**. Commits with 
   `report.html` escapes the embedded OpenAPI JSON (`_script_json`; a `</script>` in a response used to run
   JS in the report). Swagger UI is vendored in `core/vendor/swagger-ui` (5.36.0, sha512 in VERSION) and copied
   to `out/<dir>/assets/`; no CDN. 103 tests.
+- Code review by ChatGPT (`docs/CODE_REVIEW_2026-12-21.md`, pushed by the user): all 12 findings reproduced
+  and fixed the same day, tracker updated in the doc; regression tests in `tests/test_review_*.py`. Pitfall:
+  masking whole subtrees under sensitive keys made the old name regex dangerous (`auth` matched `author`,
+  `session` matched `sessions`), so it was tightened. Explorer search now needs a real search field
+  (checked: Twitch and Wikipedia still OK). `test_llm_explorer_safety_and_actions` flaked once in ~9 full
+  runs (timing). 184 tests.
