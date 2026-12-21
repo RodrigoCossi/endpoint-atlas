@@ -189,8 +189,7 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
 </style></head><body>
 <header class="hero">
   <h1>{_esc(site)} — API reconstruída</h1>
-  <p>Documentação gerada pelo <b>apirev</b> em {date.today().strftime('%d/%m/%Y')} a partir do tráfego de uma
-     navegação automática. Nada vem de documentação oficial: tudo saiu do que o navegador conversou com o servidor.</p>
+  <p>Documentação gerada pelo <b>apirev</b> em {date.today().strftime('%d/%m/%Y')} a partir do tráfego gravado no navegador. Nada vem de documentação oficial: tudo saiu do que o navegador conversou com o servidor.</p>
   <div class="chips">{chips}</div>
 </header>
 <nav>{nav}</nav>

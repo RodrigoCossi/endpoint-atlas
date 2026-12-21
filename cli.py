@@ -4,6 +4,7 @@
     apirev analyze <har> [--out out/] [--no-introspect] [--llm]
     apirev run <url>     (capture + analyze)
     apirev login <url> [--state nome]   (login manual uma vez; capture/run --state reaproveitam)
+    apirev serve [--port 8765]          (recebe gravações da extensão apirev recorder)
 """
 from __future__ import annotations
 
@@ -192,12 +193,17 @@ def main(argv=None):
     p.add_argument("url")
     p.add_argument("--state", help="nome da sessão (padrão: domínio do site)")
     p.add_argument("--timeout", type=float, default=15, help="minutos de espera (padrão 15)")
+    p = sub.add_parser("serve", help="serviço local para a extensão do navegador")
+    p.add_argument("--port", type=int, default=8765)
     p = sub.add_parser("run", help="capture + analyze")
     capture_args(p)
     analyze_args(p)
 
     args = ap.parse_args(argv)
-    if args.cmd == "login":
+    if args.cmd == "serve":
+        from serve import serve
+        serve(args.port)
+    elif args.cmd == "login":
         from capture.session import login
         login(args.url, args.state or base_domain(args.url), timeout_min=args.timeout)
     elif args.cmd == "capture":

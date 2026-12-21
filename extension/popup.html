@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="icons/32.png" alt=""><span>apirev <b>recorder</b></span></div>
+    <div id="server" class="server off" title="Serviço local que analisa a gravação">
+      <i></i><span>apirev serve</span>
+    </div>
+  </header>
+
+  <main>
+    <section id="idle" hidden>
+      <p class="site" id="tabSite">—</p>
+      <p class="lead">Navegue normalmente: tudo o que a página conversar com o servidor é gravado.</p>
+      <button id="startBtn" class="primary rec"><i></i>Gravar esta aba</button>
+      <label class="opt"><input type="checkbox" id="optReload" checked> Recarregar a página ao começar</label>
+      <label class="opt"><input type="checkbox" id="optFollow" checked> Incluir abas abertas a partir dela</label>
+      <p class="error" id="idleError" hidden></p>
+    </section>
+
+    <section id="recording" hidden>
+      <div class="live"><i class="pulse"></i><span>Gravando <b id="recSite"></b></span><time id="clock">00:00</time></div>
+      <div class="stats">
+        <div><b id="sReq">0</b><span>requisições</span></div>
+        <div><b id="sApi">0</b><span>chamadas de API</span></div>
+        <div><b id="sWs">0</b><span>mensagens WS</span></div>
+        <div><b id="sHosts">0</b><span>hosts</span></div>
+      </div>
+      <p class="lead small">Clique, busque, abra menus e páginas internas: cada ação nova revela endpoints novos.</p>
+      <button id="stopBtn" class="primary stop"><i></i>Parar</button>
+    </section>
+
+    <section id="stopped" hidden>
+      <div class="done"><span>Gravação de <b id="doneSite"></b></span><time id="doneTime"></time></div>
+      <div class="stats">
+        <div><b id="dReq">0</b><span>requisições</span></div>
+        <div><b id="dApi">0</b><span>chamadas de API</span></div>
+        <div><b id="dWs">0</b><span>mensagens WS</span></div>
+        <div><b id="dHosts">0</b><span>hosts</span></div>
+      </div>
+      <button id="sendBtn" class="primary"><i class="spark"></i>Analisar no apirev</button>
+      <label class="opt"><input type="checkbox" id="optLlm"> Revisão com o Claude (nomes e descrições)</label>
+      <p class="hint" id="serverHint" hidden>Para analisar daqui, rode no terminal: <code>bin/apirev serve</code></p>
+      <div class="row">
+        <button id="downloadBtn" class="ghost">Baixar HAR</button>
+        <button id="discardBtn" class="ghost danger">Descartar</button>
+      </div>
+      <p class="error" id="stoppedError" hidden></p>
+    </section>
+  </main>
+
+  <footer>O HAR contém seus cookies. O apirev os mascara na análise; não compartilhe o arquivo.</footer>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

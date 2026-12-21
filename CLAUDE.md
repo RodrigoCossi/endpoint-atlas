@@ -38,3 +38,10 @@ GitHub: RodrigoCossi/apirev, **privado — nunca tornar público**. Commits com 
   Playwright decodifica corpo binário de requisição como UTF-8 (bytes ≥ 0x80 viram \ufffd); por isso
   `<har>.bodies.json` guarda os bytes reais. AsyncAPI validado contra o JSON Schema oficial 2.6.0 (fora
   dos testes); `.proto` compilado com `grpc_tools.protoc` no teste. 93 testes.
+- Extensão `extension/` (2026-12-21): MV3, `chrome.debugger` + CDP Network (sem Runtime/Page), HAR com
+  `_webSocketMessages` e `postData._encoding: base64`; `apirev serve` (`serve.py`, 127.0.0.1:8765, POST só
+  sem Origin ou com `chrome-extension://`, Host checado, HAR salvo em `~/.cache/apirev/captures` 600,
+  saída em `out/<host>-<data>/`). Testada de verdade no Twitch (gravar → Analisar → relatório). Bug achado
+  e corrigido: `scrub` trocava segredos no JSON serializado e quebrava escapes (`\u0026<segredo>`); agora
+  percorre a estrutura. 96 testes (`tests/test_extension.py` carrega a extensão no Chromium headless).
+

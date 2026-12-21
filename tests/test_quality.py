@@ -365,3 +365,12 @@ def test_lossy_har_body_is_not_decoded():
     e = entry("https://api.example.com/a.B/C", method="POST")
     e["request"]["postData"] = {"mimeType": "application/grpc-web+proto", "text": "\x00\x00\ufffd"}
     assert body_bytes(e, "request") is None
+
+
+def test_scrub_secret_after_backslash_keeps_valid_structure():
+    # Gravação real do Twitch: segredo logo depois de "\u0026" quebrava o JSON serializado.
+    from core.har import scrub
+    e = {"response": {"content": {"text": 'a=1\\u0026tok_9988776655 fim'}}, "n": 1}
+    out = scrub(e, {"u0026tok_9988776655", "tok_9988776655"})
+    assert out["response"]["content"]["text"] == "a=1\\***" + " fim"
+    assert out["n"] == 1

@@ -183,8 +183,7 @@ class WebSocketAnalyzer:
             doc = docs.setdefault(host, {
                 "asyncapi": "2.6.0",
                 "info": {"title": f"{host} (WebSocket, reconstruída)", "version": "0.1.0-apirev",
-                         "description": "Gerado pelo apirev a partir dos frames de WebSocket vistos numa "
-                                        "navegação automática. Segredos mascarados com ***."},
+                         "description": "Gerado pelo apirev a partir dos frames de WebSocket gravados no navegador. Segredos mascarados com ***."},
                 "servers": {"main": {"url": host, "protocol": ch.scheme}},
                 "channels": {},
                 "components": {"messages": {}},

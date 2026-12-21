@@ -288,18 +288,37 @@ def _looks_secret(s: str) -> bool:
     return True
 
 
-def scrub(entry: dict, secrets: set[str]) -> dict:
-    """Troca cada ocorrência de um segredo conhecido por *** em qualquer texto da entrada."""
+def _secret_re(secrets: set[str]) -> re.Pattern:
+    key = frozenset(secrets)
+    if _SECRET_RE_CACHE.get("key") != key:
+        alts = "|".join(re.escape(s) for s in sorted(secrets, key=len, reverse=True))
+        _SECRET_RE_CACHE.update(key=key, re=re.compile(alts))
+    return _SECRET_RE_CACHE["re"]
+
+
+_SECRET_RE_CACHE: dict = {}
+
+
+def scrub(entry: Any, secrets: set[str]) -> Any:
+    """Troca cada ocorrência de um segredo conhecido por *** em qualquer texto da entrada.
+
+    Percorre a estrutura e troca dentro das strings já decodificadas. (A versão antiga trocava no
+    texto JSON serializado e quebrava o JSON quando o segredo vinha logo depois de uma barra
+    invertida, como em `\\u0026<segredo>` — visto numa gravação real do Twitch.)
+    """
     if not secrets:
         return entry
-    text = json.dumps(entry, ensure_ascii=False)
-    hit = False
-    for s in sorted(secrets, key=len, reverse=True):
-        enc = json.dumps(s, ensure_ascii=False)[1:-1]  # como aparece dentro de uma string JSON
-        if enc in text:
-            text = text.replace(enc, MASK)
-            hit = True
-    return json.loads(text) if hit else entry
+    rx = _secret_re(secrets)
+
+    def walk(v):
+        if isinstance(v, str):
+            return rx.sub(MASK, v) if rx.search(v) else v
+        if isinstance(v, dict):
+            return {walk(k) if isinstance(k, str) else k: walk(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        return v
+    return walk(entry)
 
 
 def load_masked(path: str | list[str]) -> list[dict]:
@@ -355,6 +374,32 @@ def load_sockets(har_path: str) -> list[dict]:
         return []
     with open(path, encoding="utf-8") as f:
         return json.load(f).get("sockets") or []
+
+
+def sockets_from_entries(entries: list[dict]) -> list[dict]:
+    """WebSocket no formato do Chrome (DevTools "Save all as HAR" e a extensão apirev recorder):
+    entrada com `_webSocketMessages: [{type: send|receive, time, opcode, data}]`.
+
+    Os frames saem da entrada (que fica sem eles) e viram conexões no mesmo formato do <har>.ws.json.
+    """
+    out = []
+    for e in entries:
+        msgs = e.pop("_webSocketMessages", None)
+        if msgs is None:
+            continue
+        t0 = msgs[0]["time"] if msgs else 0
+        frames = []
+        for m in msgs:
+            fr = {"dir": "sent" if m.get("type") == "send" else "received",
+                  "t": round(float(m.get("time", t0)) - float(t0), 3)}
+            data = m.get("data") or ""
+            if m.get("opcode") == 2:
+                fr["binary"], fr["size"] = data, len(data) * 3 // 4
+            else:
+                fr["text"], fr["size"] = data, len(data)
+            frames.append(fr)
+        out.append({"url": e["request"]["url"], "frames": frames, "dropped": 0})
+    return out
 
 
 def ws_secrets(sockets: list[dict]) -> set[str]:
@@ -434,6 +479,6 @@ def load_capture(path: str | list[str]) -> tuple[list[dict], list[dict]]:
     """HARs + frames de WebSocket gravados ao lado, tudo mascarado com o mesmo conjunto de segredos."""
     paths = [path] if isinstance(path, str) else list(path)
     raw = [e for p in paths for e in restore_binary_bodies(load_entries(p), p)]
-    sockets = [s for p in paths for s in load_sockets(p)]
+    sockets = [s for p in paths for s in load_sockets(p)] + sockets_from_entries(raw)
     secrets = collect_secrets(raw) | ws_secrets(sockets)
     return [scrub(mask_entry(e), secrets) for e in raw], [mask_socket(s, secrets) for s in sockets]

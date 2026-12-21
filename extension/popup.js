@@ -1,0 +1,91 @@
+const $ = (id) => document.getElementById(id);
+const send = (cmd, extra = {}) => chrome.runtime.sendMessage({ cmd, ...extra });
+
+let activeTab = null;
+let timer = null;
+
+function fmtClock(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function show(state) {
+  for (const id of ["idle", "recording", "stopped"]) $(id).hidden = id !== state;
+}
+
+function fill(prefix, st) {
+  $(prefix + "Req").textContent = st.requests ?? 0;
+  $(prefix + "Api").textContent = st.api ?? 0;
+  $(prefix + "Ws").textContent = st.frames ?? 0;
+  $(prefix + "Hosts").textContent = st.hosts ?? 0;
+}
+
+function error(id, msg) {
+  $(id).textContent = msg;
+  $(id).hidden = !msg;
+}
+
+async function refresh() {
+  const st = await send("status");
+  $("server").classList.toggle("on", !!st.server);
+  $("server").classList.toggle("off", !st.server);
+  $("server").title = st.server ? "apirev serve está rodando em 127.0.0.1:8765"
+                                : "apirev serve desligado: rode bin/apirev serve";
+  if (st.state === "recording") {
+    show("recording");
+    $("recSite").textContent = st.site;
+    $("clock").textContent = fmtClock(Date.now() - st.startedAt);
+    fill("s", st);
+  } else if (st.state === "stopped") {
+    show("stopped");
+    $("doneSite").textContent = st.site;
+    $("doneTime").textContent = fmtClock(st.stoppedAt - st.startedAt);
+    fill("d", st);
+    $("sendBtn").disabled = !st.server;
+    $("serverHint").hidden = !!st.server;
+  } else {
+    show("idle");
+    let host = "—";
+    try { host = new URL(activeTab.url).hostname || "—"; } catch {}
+    $("tabSite").textContent = host;
+    $("startBtn").disabled = !/^https?:/.test(activeTab?.url || "");
+  }
+}
+
+$("startBtn").onclick = async () => {
+  error("idleError", "");
+  const r = await send("start", { tabId: activeTab.id,
+                                  options: { reload: $("optReload").checked, follow: $("optFollow").checked } });
+  if (!r.ok) error("idleError", r.error);
+  refresh();
+};
+
+$("stopBtn").onclick = async () => { $("stopBtn").disabled = true; await send("stop"); $("stopBtn").disabled = false; refresh(); };
+
+$("discardBtn").onclick = async () => { await send("discard"); refresh(); };
+
+$("downloadBtn").onclick = async () => {
+  const r = await send("har");
+  if (!r.ok) return error("stoppedError", r.error);
+  const url = URL.createObjectURL(new Blob([r.har], { type: "application/json" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: r.name });
+  document.body.append(a);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+};
+
+$("sendBtn").onclick = async () => {
+  error("stoppedError", "");
+  $("sendBtn").disabled = true;
+  $("sendBtn").lastChild.textContent = "Enviando…";
+  const r = await send("send", { options: { llm: $("optLlm").checked } });
+  $("sendBtn").lastChild.textContent = "Analisar no apirev";
+  $("sendBtn").disabled = false;
+  if (!r.ok) error("stoppedError", r.error);
+};
+
+(async () => {
+  [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  await refresh();
+  timer = setInterval(refresh, 1000);
+})();

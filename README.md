@@ -13,8 +13,25 @@ bin/apirev capture https://site.com --har site.har                              
 bin/apirev analyze a.har b.har --out out/ [--domain site.com] [--llm]           # vários HARs somados
 bin/apirev login https://site.com             # você entra no site uma vez, numa janela; a sessão fica salva
 bin/apirev run https://site.com --state site.com --har s.har                    # captura já logado
-.venv/bin/python -m pytest -q            # 93 testes (os de navegador: -m "not browser" para pular)
+.venv/bin/python -m pytest -q            # 96 testes (os de navegador: -m "not browser" para pular)
 ```
+
+## Extensão de navegador (você navega, ela grava)
+`extension/` é uma extensão do Chromium/Chrome (Manifest V3). Ela grava o tráfego da aba enquanto
+**você** navega, sem navegador automatizado, então não esbarra em anti-bot e funciona logado.
+
+1. `chrome://extensions` → ligue o **Modo do desenvolvedor** → **Carregar sem compactação** → escolha
+   `/root/Projects/apirev/extension`.
+2. No terminal: `bin/apirev serve` (serviço local em 127.0.0.1:8765).
+3. Abra o site, clique no ícone **apirev recorder** → **Gravar esta aba**, navegue, **Parar** →
+   **Analisar no apirev**. O relatório abre numa aba nova. (Ou **Baixar HAR** e `apirev analyze`.)
+
+Ela usa o depurador do Chrome (protocolo DevTools, só o domínio Network): pega corpos das respostas,
+frames de WebSocket e os bytes reais de corpos binários. Por isso o Chrome mostra a barra "começou a
+depurar este navegador" durante a gravação; fechar a barra para a gravação. Abas abertas a partir da
+gravada entram junto. Só Chromium/Chrome (o Firefox não tem a API `chrome.debugger`).
+`apirev analyze` também lê HARs exportados pelo DevTools ("Save all as HAR with content"),
+incluindo WebSocket.
 
 ## O que sai em `out/`
 - `report.html` — tudo numa página: Swagger UI por host REST e, por endpoint GraphQL, schema,
