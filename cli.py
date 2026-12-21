@@ -111,7 +111,7 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
         json.dump(summaries, f, indent=1, ensure_ascii=False)
     written.append(os.path.join(out_dir, "summary.json"))
 
-    from core.report import build_report
+    from core.report import build_report, copy_assets
 
     rest_p = next((p for p in plugins if p.name == "rest"), None)
     gql_p = next((p for p in plugins if p.name == "graphql"), None)
@@ -131,6 +131,7 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(build_report(site, docs, gql_report, stats, ws.report(),
                              grpc_p.report() if grpc_p else []))
+    copy_assets(out_dir)
     written.append(report_path)
 
     rest = summaries.get("rest", {}).get("endpoints", [])

@@ -162,7 +162,9 @@ class Handler(BaseHTTPRequestHandler):
             if not target.startswith(base + os.sep) or not os.path.isfile(target):
                 return self._send(404, "not found")
             ctype = mimetypes.guess_type(target)[0] or "text/plain"
-            if ctype.startswith("text/") or target.endswith((".yaml", ".graphql", ".proto", ".json")):
+            if target.endswith((".js", ".css")):
+                ctype += "; charset=utf-8"
+            elif ctype.startswith("text/") or target.endswith((".yaml", ".graphql", ".proto", ".json")):
                 ctype = ("text/html" if target.endswith(".html") else "text/plain") + "; charset=utf-8"
             with open(target, "rb") as f:
                 return self._send(200, f.read(), ctype)
@@ -206,6 +208,9 @@ class Handler(BaseHTTPRequestHandler):
         for r in body.get("requests") or []:
             st.add_request(str(r.get("method") or "GET"), str(r.get("url") or ""), str(r.get("type") or ""),
                            r.get("postData"), str(r.get("contentType") or ""))
+        for r in (body.get("responses") or [])[:150]:   # account data: used to redact, never sent to Claude
+            if isinstance(r, dict):
+                st.add_response(str(r.get("url") or ""), str(r.get("text") or "")[:100_000])
         stats = lambda: {"step": len(st.history), "steps": st.max_steps, "endpoints": len(st.endpoints)}  # noqa: E731
         result = body.get("result")
         if result:

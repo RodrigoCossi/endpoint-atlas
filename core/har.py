@@ -321,6 +321,75 @@ def scrub(entry: Any, secrets: set[str]) -> Any:
     return walk(entry)
 
 
+# ---------------------------------------------------------------- account data (logged-in captures)
+
+# Responses that describe the logged-in user: by URL (/me, /whoami...) or by the JSON container
+# (Twitch: data.currentUser). Inside them, fields with names, logins, e-mails and phones are
+# "account values": they are masked wherever they reappear, like secrets.
+ACCOUNT_URL_RE = re.compile(
+    r"/(me|whoami|self|current[_-]?user|my[_-]?account|account|userinfo|viewer|session)(/|\.json)?$", re.I)
+ACCOUNT_CONTAINER_RE = re.compile(
+    r"^(me|viewer|self|whoami|current_?user|my_?account|logged_?in_?user|session_?user|authenticated_?user)$",
+    re.I)
+ACCOUNT_KEY_RE = re.compile(
+    r"login|user_?name|screen_?name|display_?name|full_?name|first_?name|last_?name|given_?name|"
+    r"family_?name|^name$|e_?mail|phone|mobile|handle|nick", re.I)
+MIN_ACCOUNT_LEN = 3
+
+
+def account_values(value: Any, inside: bool = False, out: set[str] | None = None) -> set[str]:
+    """Names, logins, e-mails and phones of the logged-in user found in a JSON value."""
+    out = set() if out is None else out
+    if isinstance(value, dict):
+        for k, v in value.items():
+            here = inside or bool(isinstance(k, str) and ACCOUNT_CONTAINER_RE.match(k))
+            if here and isinstance(v, str) and isinstance(k, str) and ACCOUNT_KEY_RE.search(k):
+                v = v.strip()
+                if len(v) >= MIN_ACCOUNT_LEN and v != MASK and not v.startswith(("http://", "https://", "/")):
+                    out.add(v)
+            elif isinstance(v, (dict, list)):
+                account_values(v, here, out)
+    elif isinstance(value, list):
+        for v in value:
+            account_values(v, inside, out)
+    return out
+
+
+def account_values_from_response(url: str, text: str | None) -> set[str]:
+    data = _try_json(text)
+    if data is None:
+        return set()
+    return account_values(data, inside=bool(ACCOUNT_URL_RE.search(urlparse(url).path)))
+
+
+def collect_account_values(entries: list[dict]) -> set[str]:
+    found: set[str] = set()
+    for e in entries:
+        found |= account_values_from_response(e["request"]["url"], _content_text(e["response"].get("content")))
+    return found
+
+
+def account_re(values: set[str]) -> re.Pattern | None:
+    """Whole-word, case-insensitive match of the account values (longest first)."""
+    vals = sorted({v for v in values if len(v) >= MIN_ACCOUNT_LEN}, key=len, reverse=True)
+    if not vals:
+        return None
+    return re.compile(r"(?<![\w@.])(?:" + "|".join(re.escape(v) for v in vals) + r")(?![\w@])", re.I)
+
+
+def scrub_values(value: Any, rx: re.Pattern | None, repl: str = MASK) -> Any:
+    """Replaces account values inside strings only (keys are left alone: they are structure)."""
+    if rx is None:
+        return value
+    if isinstance(value, str):
+        return rx.sub(repl, value)
+    if isinstance(value, dict):
+        return {k: scrub_values(v, rx, repl) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_values(v, rx, repl) for v in value]
+    return value
+
+
 def load_masked(path: str | list[str]) -> list[dict]:
     """One or more HARs, masked. Secrets are gathered from all files before scrubbing,
     so a token seen in one HAR is also removed wherever it reappears in another."""
@@ -481,4 +550,6 @@ def load_capture(path: str | list[str]) -> tuple[list[dict], list[dict]]:
     raw = [e for p in paths for e in restore_binary_bodies(load_entries(p), p)]
     sockets = [s for p in paths for s in load_sockets(p)] + sockets_from_entries(raw)
     secrets = collect_secrets(raw) | ws_secrets(sockets)
-    return [scrub(mask_entry(e), secrets) for e in raw], [mask_socket(s, secrets) for s in sockets]
+    acct = account_re(collect_account_values(raw))
+    return ([scrub_values(scrub(mask_entry(e), secrets), acct) for e in raw],
+            [scrub_values(mask_socket(s, secrets), acct) for s in sockets])

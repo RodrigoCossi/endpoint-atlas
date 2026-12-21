@@ -206,6 +206,9 @@ def test_extension_explore_button(tmp_path, monkeypatch):
     assert "/api/v1/danger" not in Demo.visited and "/logout" not in Demo.visited
     for banned in ("Delete account", "Log out", "example.org"):
         assert banned not in prompts[0]
+    for p_ in prompts:   # account data from /api/v1/viewer never reaches the model
+        assert "demo_viewer" not in p_ and "Demo Viewer" not in p_, p_
+    assert any("[you]" in p_ for p_ in prompts)
     # the refusal of id 999 and the search result appear in the history sent to "Claude"
     assert "refused: element 999" in prompts[2]
     assert _re.search(r"search 'climate' → [1-9] new", prompts[-1]), prompts[-1]

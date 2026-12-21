@@ -114,10 +114,15 @@ class Explorer:
         self.log = log
         self.robots = robots or Robots(start, ignore=True)
         self.blocked: str | None = None
+        self.api_responses: list = []   # JSON API responses not yet read by the LLM explorer (account data)
         page.on("response", self._watch)
 
     def _watch(self, response):
         try:
+            if response.request.resource_type in ("xhr", "fetch"):
+                if "json" in (response.headers.get("content-type") or "") and len(self.api_responses) < 500:
+                    self.api_responses.append(response)
+                return
             if response.request.resource_type != "document":
                 return
             url = response.url

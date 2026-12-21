@@ -24,6 +24,11 @@ fetch('/graphql', {method:'POST', headers:{'content-type':'application/json'},
 fetch('/graphql', {method:'POST', headers:{'content-type':'application/json'},
   body: JSON.stringify({operationName:'Trending', variables:{}, extensions:{persistedQuery:{version:1, sha256Hash:'deadbeef'}}})});
 fetch('/api/v1/me');
+// the logged-in user's name shows up on the page, as on real sites (the explorer must not pass it to Claude)
+fetch('/api/v1/viewer').then(r => r.json()).then(d => {
+  const a = document.createElement('a'); a.href = '/u/' + d.viewer.login; a.textContent = d.viewer.displayName;
+  document.body.append(a);
+});
 // gRPC-web: GetStory(field_1 = 101, field_2 = "en"), hand-assembled protobuf
 const req = new Uint8Array([0x08, 101, 0x12, 2, 0x65, 0x6e, 0x18, 0xAC, 0x02, 0x22, 2, 0xff, 0xfe]);
 const framed = new Uint8Array(5 + req.length); framed[4] = req.length; framed.set(req, 5);
@@ -101,6 +106,9 @@ class Handler(BaseHTTPRequestHandler):
             if "sid=sess_XYZ98765432" not in (self.headers.get("cookie") or ""):
                 return self._send(b'{"error": "login required"}', "application/json", 401)
             body = {"name": "Ana Silva", "email": "ana.silva@corp.example", "plan": "pro"}
+            return self._send(json.dumps(body).encode(), "application/json")
+        if p == "/api/v1/viewer":
+            body = {"viewer": {"login": "demo_viewer", "displayName": "Demo Viewer"}}
             return self._send(json.dumps(body).encode(), "application/json")
         if p == "/api/v1/search":
             return self._send(json.dumps({"results": [{"id": 101, "title": "t101"}], "total": 1}).encode(),

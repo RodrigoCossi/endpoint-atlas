@@ -145,6 +145,9 @@ def test_llm_explorer_safety_and_actions(tmp_path):
     for banned in ("Delete account", "Log out", "segredo", "example.org", "Elsewhere"):
         assert banned not in first, banned
     assert "search-field" in first
+    for p_ in prompts:   # account data from /api/v1/viewer never reaches the model
+        assert "demo_viewer" not in p_ and "Demo Viewer" not in p_
+    assert any("[you]" in p_ for p_ in prompts)
     log = "\n".join(lines)
     assert "search 'climate'" in log and "click 'Show More'" in log
     assert "refused: element 999" in log
