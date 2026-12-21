@@ -23,3 +23,6 @@ GitHub: RodrigoCossi/apirev, **privado — nunca tornar público**. Commits com 
   ≥ 8 chars e não for domínio/URL — senão `cookieDomain: assets.twitch.tv` apagava metade do HAR.
 - Explorador clica nos links (SPAs só chamam a API na navegação interna) e recusa banners de
   consentimento; `run` filtra pelo domínio do site (`--all-hosts` desliga).
+- `--llm` sem API key: backend `claude-code` (Claude Agent SDK, `tools=[]`, `setting_sources=[]`) com o
+  token de `claude setup-token` em `~/.config/apirev/claude-oauth-token` (600, criado 2026-12-21, vale
+  1 ano). Testado de verdade na Wikipédia e no Twitch (20 operações GraphQL descritas, 0 vazamentos).

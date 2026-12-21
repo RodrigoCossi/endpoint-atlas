@@ -80,10 +80,11 @@ def analyze(har: str, out_dir: str, introspect: bool = True, llm: bool = False, 
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "llm_review.json"), "w", encoding="utf-8") as f:
             json.dump(result, f, indent=1, ensure_ascii=False)
+        llm_file = os.path.join(out_dir, "llm_review.json")
         for issue in result.get("grouping_issues", []):
             log(f"  agrupamento? {issue}")
 
-    written = []
+    written = [llm_file] if llm else []
     for p in plugins:
         written += p.emit(out_dir)
     with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as f:
