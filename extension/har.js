@@ -72,10 +72,20 @@ export class HarBuilder {
     this.sockets = new Map();
     this.pending = new Set();
     this.stats = { requests: 0, api: 0, frames: 0, sockets: 0, hosts: new Set() };
+    this.apiLog = [];            // chamadas de API desde a última leitura (para o explorador medir novidade)
+    this.lastActivity = Date.now();
+  }
+
+  takeApi() {
+    const out = this.apiLog;
+    this.apiLog = [];
+    return out;
   }
 
   handle(tabId, method, p, send) {
     const k = `${tabId}:${p.requestId}`;
+    if (method === "Network.requestWillBeSent" || method === "Network.loadingFinished" ||
+        method === "Network.loadingFailed") this.lastActivity = Date.now();
     switch (method) {
       case "Network.requestWillBeSent": {
         const prev = this.recs.get(k);
@@ -86,6 +96,12 @@ export class HarBuilder {
           this._finish(k, prev);
         }
         const rec = { request: p.request, type: p.type || "Other", wallTime: p.wallTime, ts: p.timestamp };
+        const ctype = Object.entries(p.request.headers || {})
+          .find(([h]) => h.toLowerCase() === "content-type")?.[1] || "";
+        if (["XHR", "Fetch", "EventSource"].includes(p.type) || /grpc/i.test(ctype)) {
+          this.apiLog.push({ method: p.request.method, url: p.request.url, type: (p.type || "").toLowerCase(),
+                             postData: (p.request.postData || "").slice(0, 4000), contentType: ctype });
+        }
         if (this.extraReq.has(k)) { rec.extraReq = this.extraReq.get(k); this.extraReq.delete(k); }
         this.recs.set(k, rec);
         break;
@@ -134,6 +150,7 @@ export class HarBuilder {
       }
       case "Network.webSocketCreated":
         this.sockets.set(k, { url: p.url, frames: [], wallTime: Date.now() / 1000, status: 101 });
+        this.apiLog.push({ method: "GET", url: p.url, type: "websocket", postData: "", contentType: "" });
         this.stats.sockets++;
         break;
       case "Network.webSocketWillSendHandshakeRequest": {

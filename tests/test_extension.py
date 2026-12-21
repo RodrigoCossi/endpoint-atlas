@@ -131,3 +131,81 @@ def test_serve_analyzes_and_rejects_websites(server, tmp_path):
     # nada fora da pasta do job
     with pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(f"{server}/reports/{job}/../../etc/passwd")
+
+
+def test_extension_explore_button(tmp_path, monkeypatch):
+    """Botão "Explorar com o Claude": a extensão observa e clica na aba; o serve decide e valida."""
+    import re as _re
+    import socket
+    from playwright.sync_api import sync_playwright
+
+    from tests.fixtures.demo_site import Handler as Demo
+
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", serve.PORT)) == 0:
+            pytest.skip("porta 8765 ocupada (apirev serve rodando?)")
+
+    prompts = []
+
+    def find(prompt, text):
+        m = _re.search(rf"^(\d+) \| [^|]+ \| {_re.escape(text)}", prompt, _re.M)
+        return int(m.group(1)) if m else -1
+
+    script = [
+        lambda p: {"action": "search", "element": find(p, "Search stories"), "text": "climate", "reason": "busca"},
+        lambda p: {"action": "click", "element": 999, "text": "", "reason": "inexistente"},
+        lambda p: {"action": "click", "element": find(p, "Show More"), "text": "", "reason": "mais"},
+        lambda p: {"action": "click", "element": find(p, "b"), "text": "", "reason": "detalhe"},
+        lambda p: {"action": "done", "element": -1, "text": "", "reason": "fim do roteiro"},
+    ]
+
+    def decide(prompt):
+        prompts.append(prompt)
+        return script[min(len(prompts), len(script)) - 1](prompt)
+
+    monkeypatch.setattr(serve, "EXPLORE_DECIDE", decide)
+    api = ThreadingHTTPServer(("127.0.0.1", serve.PORT), serve.Handler)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    url, demo = demo_serve()
+    Demo.visited.clear()
+    try:
+        with sync_playwright() as p:
+            ctx = p.chromium.launch_persistent_context(
+                str(tmp_path / "profile"), channel="chromium", headless=True,
+                viewport={"width": 1280, "height": 900},
+                args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
+            try:
+                sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
+                page = ctx.new_page()
+                page.goto(url + "/")
+                tab = sw.evaluate(f"""async () => (await chrome.tabs.query({{}}))
+                                      .find(t => (t.url || '').startsWith({json.dumps(url)})).id""")
+                sw.evaluate(f"apirev.start({tab}, {{reload: false}})")
+                sw.evaluate("apirev.startExplore({steps: 10, goal: ''})")
+                st = None
+                for _ in range(120):
+                    st = sw.evaluate("apirev.status()")
+                    if not st["explore"]["running"]:
+                        break
+                    time.sleep(0.5)
+                assert st["explore"]["finished"] == "fim do roteiro", st["explore"]
+                assert not st["explore"]["error"]
+                sw.evaluate("apirev.stop()")
+                har = json.loads(sw.evaluate("apirev.harText()"))
+            finally:
+                ctx.close()
+    finally:
+        demo.shutdown()
+        api.shutdown()
+        api.server_close()
+
+    urls = [e["request"]["url"] for e in har["log"]["entries"]]
+    assert any("/api/v1/search?q=climate" in u for u in urls), urls
+    assert any("/api/v1/feed" in u for u in urls)
+    assert "/story/202" in Demo.visited
+    assert "/api/v1/danger" not in Demo.visited and "/logout" not in Demo.visited
+    for banned in ("Delete account", "Log out", "example.org"):
+        assert banned not in prompts[0]
+    # a recusa do id 999 e o resultado da busca aparecem no histórico mandado ao "Claude"
+    assert "recusado: elemento 999" in prompts[2]
+    assert _re.search(r"search 'climate' → [1-9] new", prompts[-1]), prompts[-1]

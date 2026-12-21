@@ -13,7 +13,7 @@ bin/apirev capture https://site.com --har site.har                              
 bin/apirev analyze a.har b.har --out out/ [--domain site.com] [--llm]           # vários HARs somados
 bin/apirev login https://site.com             # você entra no site uma vez, numa janela; a sessão fica salva
 bin/apirev run https://site.com --state site.com --har s.har                    # captura já logado
-.venv/bin/python -m pytest -q            # 98 testes (os de navegador: -m "not browser" para pular)
+.venv/bin/python -m pytest -q            # 99 testes (os de navegador: -m "not browser" para pular)
 ```
 
 ## Explorador automático com o Claude (`--explore N`)
@@ -44,6 +44,13 @@ manual dava 18 operações e 45 tipos); Wikipédia → os mesmos 3 endpoints do 
 2. No terminal: `bin/apirev serve` (serviço local em 127.0.0.1:8765).
 3. Abra o site, clique no ícone **apirev recorder** → **Gravar esta aba**, navegue, **Parar** →
    **Analisar no apirev**. O relatório abre numa aba nova. (Ou **Baixar HAR** e `apirev analyze`.)
+
+**Explorar com o Claude** (botão no popup, durante a gravação): o Claude clica na sua aba procurando
+endpoints novos, como o `--explore`, mas no seu navegador de verdade (logado, sem anti-bot de robô).
+A extensão observa a página num mundo isolado (o JavaScript do site não vê) e age com mouse e teclado
+reais; cada decisão passa pelo `apirev serve`, que aplica as mesmas regras do `--explore` antes de
+devolver a ação. Abas abertas pelos cliques dele são fechadas; não mexa na aba enquanto ele explora.
+Medido no Twitch (2026-12-21): 12 ações → 144 operações GraphQL e 2 canais WebSocket.
 
 Ela usa o depurador do Chrome (protocolo DevTools, só o domínio Network): pega corpos das respostas,
 frames de WebSocket e os bytes reais de corpos binários. Por isso o Chrome mostra a barra "começou a

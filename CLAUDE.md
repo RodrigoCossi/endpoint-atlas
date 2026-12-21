@@ -50,4 +50,9 @@ GitHub: RodrigoCossi/apirev, **privado — nunca tornar público**. Commits com 
   Wikipédia: o campo de busca é recriado ao clicar (digitar pelo teclado, não pelo locator); links em
   seções não renderizadas têm caixa mas não recebem mouse (`checkVisibility`); menus são checkboxes.
   Twitch: 18 → 145 operações GraphQL, 45 → 177 tipos (saída em `out/twitch-explore/`). 98 testes.
+- Botão "Explorar com o Claude" na extensão (2026-12-21): `extension/explore.js` observa via
+  `Page.createIsolatedWorld` + `Runtime.evaluate` (script de snapshot vem do serve: fonte única) e age com
+  `Input.dispatchMouseEvent/KeyEvent`; decisão e regras em `serve.py` `/explore/start|step` usando
+  `capture/llm_explorer.ExploreState` (o mesmo cérebro do `--explore`). Só fecha abas abertas durante a
+  ação do explorador (`status.acting`), nunca as do usuário. Twitch real: 12 ações → 144 operações. 99 testes.
 

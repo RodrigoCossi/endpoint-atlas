@@ -377,17 +377,26 @@ def test_scrub_secret_after_backslash_keeps_valid_structure():
 
 
 def test_explorer_novelty_collapses_sibling_paths():
-    from capture.llm_explorer import LLMExplorer, is_safe, is_search_field
-    x = LLMExplorer.__new__(LLMExplorer)
-    x._seen, x._siblings, x.endpoints, x.domain = set(), {}, [], "wikipedia.org"
-
-    class R:
-        def __init__(self, url):
-            self.url, self.resource_type, self.method, self.headers, self.post_data = url, "fetch", "GET", {}, None
+    from capture.llm_explorer import ExploreState, is_safe, is_search_field
+    x = ExploreState("https://en.wikipedia.org/wiki/Main_Page")
     for t in ("Iliad", "Sappho", "Pindar"):
-        x._on_request(R(f"https://en.wikipedia.org/api/rest_v1/page/summary/{t}"))
-    x._on_request(R("https://ads.example.net/track"))         # fora do site: ignorado
+        x.add_request("GET", f"https://en.wikipedia.org/api/rest_v1/page/summary/{t}", "fetch")
+    x.add_request("GET", "https://ads.example.net/track", "fetch")      # fora do site: ignorado
+    x.add_request("GET", "https://en.wikipedia.org/static/a.png", "image")  # não é API
     assert x.endpoints == ["GET en.wikipedia.org/api/rest_v1/page/summary/{…}"]
+
+    # validação das ações vale para qualquer executor (Playwright ou extensão)
+    snap = x.filter({"url": "https://en.wikipedia.org/", "title": "t", "elements": [
+        {"id": 0, "tag": "input", "type": "search", "text": "", "name": "search", "placeholder": "Search", "href": ""},
+        {"id": 1, "tag": "button", "text": "Log out", "href": ""},
+        {"id": 2, "tag": "a", "text": "Iliad", "href": "https://en.wikipedia.org/wiki/Iliad"},
+        {"id": 3, "tag": "a", "text": "Fora", "href": "https://example.org/"}]})
+    assert [e["id"] for e in snap["elements"]] == [0, 2]
+    assert x.check({"action": "click", "element": 1}).startswith("click recusado")
+    assert x.check({"action": "search", "element": 2, "text": "a"}).startswith("search recusado")
+    assert x.check({"action": "click", "element": 0}).startswith("click recusado")
+    assert x.check({"action": "search", "element": 0, "text": "Homer"}) is None
+    assert x.check({"action": "rm -rf"}) is not None
 
     assert not is_safe({"tag": "button", "text": "Log out", "href": ""})
     assert not is_safe({"tag": "a", "text": "x", "href": "https://s.com/checkout"})

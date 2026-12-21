@@ -5,6 +5,12 @@
     GET  /jobs/<id>.json               estado em JSON
     GET  /reports/<id>/<arquivo>       arquivos gerados (report.html, openapi-*.yaml...)
     GET  /status                       {"ok": true}
+    POST /explore/start  {url, steps, goal}             → {session, snapshot_js}
+    POST /explore/step   {session, snapshot, requests, result} → próxima ação (já validada)
+
+O explorador da extensão ("Explorar com o Claude"): a extensão observa a aba do usuário e executa as
+ações; quem decide é o Claude, e quem aplica as regras de segurança é capture/llm_explorer.ExploreState,
+o mesmo código do `--explore` — a extensão só executa ações que passaram por aqui.
 
 Segurança: escuta só em 127.0.0.1. POST só sem Origin (programa local) ou com Origin de extensão
 (chrome-extension://); um site aberto no navegador não consegue mandar trabalho para cá. O Host
@@ -31,6 +37,8 @@ OUT_ROOT = os.path.join(HERE, "out")
 MAX_BODY = 500 * 1024 * 1024
 
 JOBS: dict[str, dict] = {}
+EXPLORE: dict[str, dict] = {}
+MAX_EXPLORE_STEPS = 50
 
 
 def _slug(text: str) -> str:
@@ -166,12 +174,80 @@ class Handler(BaseHTTPRequestHandler):
                               "text/html; charset=utf-8")
         return self._send(404, "não encontrado")
 
+    def _read_json(self, limit=20 * 1024 * 1024):
+        n = int(self.headers.get("content-length") or 0)
+        if n <= 0 or n > limit:
+            raise ValueError("corpo vazio ou grande demais")
+        return json.loads(self.rfile.read(n))
+
+    def _explore_start(self):
+        from capture.llm_explorer import SNAPSHOT_JS, ExploreState
+        from capture.playwright_explorer import Robots
+
+        body = self._read_json()
+        start = str(body.get("url") or "")
+        if not start.startswith(("http://", "https://")):
+            return self._send(400, "url inválida")
+        steps = max(1, min(int(body.get("steps") or 15), MAX_EXPLORE_STEPS))
+        robots = Robots(start, log=lambda *a: None)
+        state = ExploreState(start, steps, str(body.get("goal") or "")[:200], robots.allowed,
+                             backend=body.get("backend") or "auto", decide=EXPLORE_DECIDE)
+        sid = uuid.uuid4().hex[:10]
+        EXPLORE[sid] = {"state": state, "before": 0, "created": time.time()}
+        return self._json(200, {"session": sid, "snapshot_js": SNAPSHOT_JS, "domain": state.domain,
+                                "steps": steps})
+
+    def _explore_step(self):
+        body = self._read_json()
+        sess = EXPLORE.get(str(body.get("session")))
+        if not sess:
+            return self._send(404, "sessão de exploração não encontrada")
+        st = sess["state"]
+        for r in body.get("requests") or []:
+            st.add_request(str(r.get("method") or "GET"), str(r.get("url") or ""), str(r.get("type") or ""),
+                           r.get("postData"), str(r.get("contentType") or ""))
+        stats = lambda: {"step": len(st.history), "steps": st.max_steps, "endpoints": len(st.endpoints)}  # noqa: E731
+        result = body.get("result")
+        if result:
+            new = len(st.endpoints) - sess["before"]
+            stop = st.record(str(result.get("desc") or "?")[:200], new, str(result.get("reason") or "")[:200])
+            sess["last"] = {"desc": result.get("desc"), "new": new}
+            if stop:
+                return self._json(200, {"action": "done", "reason": stop, "last": sess["last"], **stats()})
+        snap = body.get("snapshot") or {}
+        if not isinstance(snap.get("elements"), list):
+            return self._send(400, "snapshot inválido")
+        filtered = st.filter(snap)
+        if not filtered["elements"]:
+            sess["before"] = len(st.endpoints)
+            return self._json(200, {"action": "back", "reason": "nenhum elemento seguro nesta página",
+                                    "last": sess.get("last"), **stats()})
+        try:
+            action = st.decide(st.describe(filtered))
+        except Exception as exc:  # noqa: BLE001
+            return self._send(502, f"o Claude não respondeu: {exc}")
+        if action.get("action") == "done":
+            return self._json(200, {"action": "done", "reason": action.get("reason", ""),
+                                    "last": sess.get("last"), **stats()})
+        refused = st.check(action)
+        if refused:
+            st.record(refused, 0, action.get("reason", ""))
+            return self._json(200, {"action": "skip", "reason": refused, "last": sess.get("last"), **stats()})
+        sess["before"] = len(st.endpoints)
+        el = st.offered.get(action.get("element", -1))
+        return self._json(200, {**action, "target": el, "last": sess.get("last"), **stats()})
+
     def do_POST(self):
         if not self._allowed_host():
             return self._send(403, "host não permitido")
         if not self._origin_ok():
             return self._send(403, "origem não permitida: só a extensão apirev recorder ou programas locais")
         url = urlparse(self.path)
+        if url.path in ("/explore/start", "/explore/step"):
+            try:
+                return self._explore_start() if url.path == "/explore/start" else self._explore_step()
+            except (ValueError, TypeError) as exc:
+                return self._send(400, f"pedido inválido: {exc}")
         if url.path != "/analyze":
             return self._send(404, "não encontrado")
         n = int(self.headers.get("content-length") or 0)
@@ -195,6 +271,10 @@ class Handler(BaseHTTPRequestHandler):
         JOBS[jid] = job
         threading.Thread(target=run_job, args=(job, body), daemon=True).start()
         return self._json(202, {"job": jid, "out": job["out"]})
+
+
+# Testes trocam por uma função roteirizada; None = o Claude de verdade.
+EXPLORE_DECIDE = None
 
 
 def serve(port: int = PORT, log=print):

@@ -6,6 +6,7 @@
 // o service worker vivo (Chrome 118+), então a gravação em memória não se perde.
 
 import { HarBuilder } from "./har.js";
+import { explore } from "./explore.js";
 
 export const SERVER = "http://127.0.0.1:8765";
 const VERSION = chrome.runtime.getManifest().version;
@@ -45,15 +46,41 @@ export async function start(tabId, { follow = true, reload = false } = {}) {
   const tab = await chrome.tabs.get(tabId);
   if (!/^https?:/.test(tab.url || "")) throw new Error("Abra um site (http/https) nesta aba antes de gravar.");
   rec = { site: siteOf(tab.url), startUrl: tab.url, startedAt: Date.now(), tabs: new Set(),
-          builder: new HarBuilder(), state: "recording", follow };
+          builder: new HarBuilder(), state: "recording", follow, mainTab: tabId,
+          explore: null, stopExplore: false };
   await attach(tabId);
   if (reload) await chrome.tabs.reload(tabId); // pega também as chamadas do carregamento inicial
   await badge();
   return status();
 }
 
+export async function startExplore({ steps = 15, goal = "" } = {}) {
+  if (!rec || rec.state !== "recording") throw new Error("Comece a gravar antes de explorar.");
+  if (rec.explore?.running) return status();
+  if (!rec.tabs.has(rec.mainTab)) throw new Error("A aba gravada foi fechada.");
+  rec.stopExplore = false;
+  rec.explore = { running: true, step: 0, steps, endpoints: 0, desc: "começando…", reason: "", error: null };
+  const st = rec.explore;
+  explore({ server: SERVER, tabId: rec.mainTab, builder: rec.builder, steps, goal, status: st,
+            shouldStop: () => !rec || rec.stopExplore || rec.state !== "recording" })
+    .catch((e) => {
+      st.running = false;
+      st.thinking = false;
+      // Parar a gravação no meio de uma ação desliga o depurador e a ação falha: não é erro.
+      if (rec && !rec.stopExplore && rec.state === "recording") st.error = String(e.message || e);
+      else st.finished = st.finished || "parada pelo usuário";
+    });
+  return status();
+}
+
+export function stopExplore() {
+  if (rec) rec.stopExplore = true;
+  return status();
+}
+
 export async function stop() {
   if (!rec || rec.state !== "recording") return status();
+  rec.stopExplore = true;
   rec.state = "stopped";
   rec.stoppedAt = Date.now();
   await rec.builder.settle();
@@ -80,7 +107,8 @@ export function harText() {
 export function status() {
   if (!rec) return { state: "idle" };
   return { state: rec.state, site: rec.site, startUrl: rec.startUrl, startedAt: rec.startedAt,
-           stoppedAt: rec.stoppedAt || null, tabs: rec.tabs.size, ...rec.builder.summary() };
+           stoppedAt: rec.stoppedAt || null, tabs: rec.tabs.size, ...rec.builder.summary(),
+           explore: rec.explore ? { ...rec.explore } : null };
 }
 
 export async function sendToApirev({ llm = false } = {}) {
@@ -123,6 +151,12 @@ chrome.debugger.onDetach.addListener(async (source, reason) => {
 });
 
 chrome.tabs.onCreated.addListener(async (tab) => {
+  // Aba aberta pelo clique do próprio explorador (link com target=_blank): fecha, o Claude continua na
+  // aba principal. Só durante a ação dele — abas que o usuário abrir ficam em paz.
+  if (rec?.explore?.acting && tab.openerTabId && rec.tabs.has(tab.openerTabId)) {
+    try { await chrome.tabs.remove(tab.id); } catch {}
+    return;
+  }
   // Links abertos em aba nova a partir de uma aba gravada também entram na gravação.
   if (rec?.state === "recording" && rec.follow && tab.openerTabId && rec.tabs.has(tab.openerTabId)) {
     try { await attach(tab.id); } catch {}
@@ -137,6 +171,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     discard,
     har: async () => ({ har: harText(), name: `${rec.site}-${new Date(rec.startedAt).toISOString().slice(0, 19).replace(/[:T]/g, "-")}.har` }),
     send: () => sendToApirev(msg.options || {}),
+    explore: () => startExplore(msg.options || {}),
+    stopExplore: async () => stopExplore(),
   }[msg.cmd];
   if (!run) return false;
   Promise.resolve().then(run).then((r) => reply({ ok: true, ...r }), (e) => reply({ ok: false, error: String(e.message || e) }));
@@ -144,4 +180,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 });
 
 // Ganchos para o teste automático (tests/test_extension.py chama pelo service worker).
-globalThis.apirev = { start, stop, discard, harText, status, sendToApirev, serverUp };
+globalThis.apirev = { start, stop, discard, harText, status, sendToApirev, serverUp, startExplore, stopExplore };

@@ -1,0 +1,195 @@
+// "Explorar com o Claude": a extensão observa e age na aba do usuário; quem decide é o Claude, pelo
+// `apirev serve` (POST /explore/step), que aplica as regras de segurança do apirev
+// (capture/llm_explorer.ExploreState) antes de devolver a ação. Aqui só se executa o que voltou validado.
+//
+// Observação: o script de snapshot vem do servidor (fonte única, o mesmo do --explore) e roda num
+// "mundo isolado" (Page.createIsolatedWorld): o JavaScript da página não vê nem altera esse código.
+// Ação: eventos de mouse e teclado de verdade (Input.dispatch*), como uma pessoa.
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const jitter = (a, b) => sleep(a + Math.random() * (b - a));
+
+function cdp(tabId, method, params = {}) {
+  return chrome.debugger.sendCommand({ tabId }, method, params);
+}
+
+async function evalIsolated(tabId, expression) {
+  const { frameTree } = await cdp(tabId, "Page.getFrameTree");
+  const { executionContextId } = await cdp(tabId, "Page.createIsolatedWorld",
+                                           { frameId: frameTree.frame.id, worldName: "apirev" });
+  const r = await cdp(tabId, "Runtime.evaluate", { expression, contextId: executionContextId,
+                                                   returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) {
+    throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || "erro no script");
+  }
+  return r.result.value;
+}
+
+// Centro do elemento, depois de rolar até ele. Se a página recriou o elemento, acha de novo pelo
+// mesmo tipo, texto e link (a Wikipédia troca o campo de busca ao clicar, por exemplo).
+const LOCATE_JS = `async ({ id, tag, text, href }) => {
+  const label = e => (e.getAttribute('aria-label') || e.innerText || e.value || e.title ||
+                      e.getAttribute('placeholder') || e.getAttribute('alt') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+  let e = document.querySelector('[data-apirev-id="' + id + '"]');
+  if (!e) e = [...document.querySelectorAll(tag)].find(c => (tag !== 'a' || c.href === href) && label(c) === text);
+  if (!e) return null;
+  e.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  await new Promise(r => setTimeout(r, 300));
+  const r = e.getBoundingClientRect();
+  if (r.width < 1 || r.height < 1) return null;
+  return { x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 18) };
+}`;
+
+let mouse = { x: 40, y: 40 };
+
+async function moveTo(tabId, x, y) {
+  // Alguns passos intermediários: o cursor anda, não teletransporta.
+  const steps = 6;
+  for (let i = 1; i <= steps; i++) {
+    const px = mouse.x + ((x - mouse.x) * i) / steps;
+    const py = mouse.y + ((y - mouse.y) * i) / steps;
+    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: px, y: py });
+    await sleep(15 + Math.random() * 25);
+  }
+  mouse = { x, y };
+}
+
+async function clickAt(tabId, x, y) {
+  await moveTo(tabId, x, y);
+  await jitter(80, 200);
+  await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+  await jitter(50, 120);
+  await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+}
+
+async function key(tabId, spec) {
+  await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", ...spec });
+  await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key: spec.key, code: spec.code,
+                                               windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
+                                               modifiers: spec.modifiers || 0 });
+}
+
+async function typeText(tabId, text) {
+  for (const ch of text) {
+    await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", key: ch, text: ch, unmodifiedText: ch });
+    await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key: ch });
+    await jitter(60, 160);
+  }
+}
+
+function inSite(url, domain) {
+  try {
+    const h = new URL(url).hostname;
+    return h === domain || h.endsWith("." + domain);
+  } catch { return false; }
+}
+
+async function waitQuiet(builder, { min = 1500, quiet = 1200, max = 8000 } = {}) {
+  // Espera a rede da página sossegar: a resposta de cada ação costuma chegar em ondas.
+  const t0 = Date.now();
+  await sleep(min);
+  while (Date.now() - t0 < max && Date.now() - builder.lastActivity < quiet) await sleep(200);
+  await jitter(400, 1100);
+}
+
+async function execute(tabId, a, domain, builder) {
+  const t = a.target || {};
+  const label = (t.text || "").slice(0, 40);
+  if (a.action === "scroll") {
+    for (let i = 0; i < 3; i++) {
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseWheel", x: mouse.x, y: mouse.y,
+                                                    deltaX: 0, deltaY: 600 + Math.random() * 600 });
+      await jitter(500, 1100);
+    }
+    return "scroll";
+  }
+  if (a.action === "back") {
+    await chrome.tabs.goBack(tabId).catch(() => {});
+    await waitQuiet(builder);
+    return "back";
+  }
+  const pos = await evalIsolated(tabId, `(${LOCATE_JS})(${JSON.stringify({ id: t.id, tag: t.tag, text: t.text, href: t.href })})`);
+  if (!pos) return `${a.action} falhou (o elemento sumiu da página)`;
+  if (a.action === "hover") {
+    await moveTo(tabId, pos.x, pos.y);
+    await jitter(1500, 2500);
+    await moveTo(tabId, 5, 5);
+    await waitQuiet(builder, { min: 300 });
+    return `hover '${label}'`;
+  }
+  if (a.action === "search") {
+    const text = (a.text || "").trim().slice(0, 60);
+    await clickAt(tabId, pos.x, pos.y);
+    await jitter(200, 400);
+    await key(tabId, { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2, commands: ["selectAll"] });
+    await key(tabId, { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+    await typeText(tabId, text);
+    await sleep(800); // autocomplete costuma chamar a API enquanto digita
+    await key(tabId, { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await waitQuiet(builder);
+    return `search '${text}'`;
+  }
+  // click
+  await clickAt(tabId, pos.x, pos.y);
+  await waitQuiet(builder);
+  const tab = await chrome.tabs.get(tabId);
+  if (!inSite(tab.url, domain)) {
+    await chrome.tabs.goBack(tabId).catch(() => {});
+    await waitQuiet(builder);
+    return `click '${label}' (saiu do site; voltou)`;
+  }
+  let path = "";
+  try { path = t.href ? new URL(t.href).pathname : ""; } catch {}
+  return `click '${label}'` + (path ? ` (${path})` : "");
+}
+
+async function post(server, path, body) {
+  const r = await fetch(`${server}${path}`, { method: "POST", body: JSON.stringify(body),
+                                               headers: { "content-type": "application/json" } });
+  if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`);
+  return r.json();
+}
+
+// status: objeto mutável lido pelo popup. shouldStop(): true quando o usuário pede para parar.
+export async function explore({ server, tabId, builder, steps, goal, status, shouldStop }) {
+  const tab = await chrome.tabs.get(tabId);
+  const start = await post(server, "/explore/start", { url: tab.url, steps, goal });
+  Object.assign(status, { running: true, step: 0, steps: start.steps, endpoints: 0, desc: "", reason: "",
+                          error: null, finished: null });
+  builder.takeApi(); // o que veio antes da exploração não conta como novidade dela
+  let result = null;
+  while (!shouldStop()) {
+    let snapshot;
+    try {
+      snapshot = await evalIsolated(tabId, `(${start.snapshot_js})({max: 140})`);
+    } catch (e) {
+      // página no meio de uma navegação: espera e tenta de novo
+      await sleep(1500);
+      snapshot = await evalIsolated(tabId, `(${start.snapshot_js})({max: 140})`);
+    }
+    status.thinking = true;
+    const a = await post(server, "/explore/step", { session: start.session, snapshot,
+                                                    requests: builder.takeApi(), result });
+    status.thinking = false;
+    Object.assign(status, { step: a.step, endpoints: a.endpoints, reason: a.reason || "" });
+    if (a.last) status.lastNew = a.last.new;
+    if (a.action === "done") { status.finished = a.reason || "fim"; break; }
+    if (a.action === "skip") { status.desc = a.reason; result = null; continue; }
+    if (shouldStop()) break;
+    status.desc = `${a.action}${a.target?.text ? ` '${a.target.text.slice(0, 40)}'` : ""}…`;
+    let desc;
+    status.acting = true;
+    try {
+      desc = await execute(tabId, a, start.domain, builder);
+    } catch (e) {
+      desc = `${a.action} falhou (${String(e.message || e).slice(0, 100)})`;
+    } finally {
+      status.acting = false;
+    }
+    status.desc = desc;
+    result = { desc, reason: a.reason || "" };
+  }
+  status.running = false;
+  if (!status.finished) status.finished = shouldStop() ? "parada pelo usuário" : "fim";
+  return status;
+}

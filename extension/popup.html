@@ -30,8 +30,28 @@
         <div><b id="sWs">0</b><span>mensagens WS</span></div>
         <div><b id="sHosts">0</b><span>hosts</span></div>
       </div>
-      <p class="lead small">Clique, busque, abra menus e páginas internas: cada ação nova revela endpoints novos.</p>
-      <button id="stopBtn" class="primary stop"><i></i>Parar</button>
+      <div class="explore" id="exploreIdle">
+        <div class="ex-head"><i class="spark"></i><b>Explorar com o Claude</b></div>
+        <p class="ex-lead">Ele clica na sua aba procurando endpoints que ainda não apareceram. Nada de login,
+          compra, postar ou apagar; só busca é digitada.</p>
+        <div class="ex-row">
+          <label>Ações <input type="number" id="exSteps" min="1" max="50" value="15"></label>
+          <input type="text" id="exGoal" placeholder="Foco (opcional)" title="Ex.: busca e páginas de vídeo">
+        </div>
+        <button id="exploreBtn" class="primary claude"><i class="spark"></i>Explorar com o Claude</button>
+        <p class="hint" id="exServerHint" hidden>Precisa do <code>bin/apirev serve</code> rodando.</p>
+      </div>
+      <div class="explore running" id="exploreRun" hidden>
+        <div class="ex-head"><i class="spin"></i><b id="exTitle">Claude explorando</b><span id="exStep"></span></div>
+        <p class="ex-action" id="exDesc">—</p>
+        <p class="ex-reason" id="exReason"></p>
+        <div class="ex-foot"><span><b id="exEndpoints">0</b> endpoints distintos</span>
+          <button id="exStopBtn" class="ghost small">Parar exploração</button></div>
+        <p class="hint">Não mexa nesta aba enquanto ele explora.</p>
+      </div>
+      <p class="ex-done" id="exDone" hidden></p>
+      <p class="error" id="exError" hidden></p>
+      <button id="stopBtn" class="primary stop"><i></i>Parar gravação</button>
     </section>
 
     <section id="stopped" hidden>

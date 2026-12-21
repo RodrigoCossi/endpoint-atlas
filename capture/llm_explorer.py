@@ -119,20 +119,19 @@ def in_site(url: str, domain: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
-def endpoint_key(request) -> str | None:
-    """Chave curta de um endpoint de API, para medir o que cada ação revelou."""
-    rtype = request.resource_type
-    url = request.url
-    if rtype not in API_TYPES and "grpc" not in (request.headers.get("content-type") or ""):
+def endpoint_key_raw(method: str, url: str, rtype: str, post_data: str | None = None,
+                     content_type: str = "") -> str | None:
+    """Chave curta de um endpoint de API, para medir o que cada ação revelou.
+
+    rtype no vocabulário do Playwright/CDP em minúsculas: xhr, fetch, websocket, eventsource...
+    """
+    rtype = (rtype or "").lower()
+    if rtype not in API_TYPES and "grpc" not in (content_type or ""):
         return None
     u = urlparse(url)
     if rtype == "websocket":
         return f"WS {u.hostname}{u.path}"
-    body = None
-    try:
-        body = request.post_data
-    except Exception:
-        pass
+    body = post_data
     if body and ("graphql" in url or '"query"' in body or "persistedQuery" in body or "operationName" in body):
         try:
             data = json.loads(body)
@@ -141,7 +140,16 @@ def endpoint_key(request) -> str | None:
             return f"GraphQL {u.hostname}{u.path} " + ",".join(names)
         except ValueError:
             pass
-    return f"{request.method} {u.hostname}{template_path(u.path)}"
+    return f"{method} {u.hostname}{template_path(u.path)}"
+
+
+def endpoint_key(request) -> str | None:
+    try:
+        body = request.post_data
+    except Exception:
+        body = None
+    return endpoint_key_raw(request.method, request.url, request.resource_type, body,
+                            request.headers.get("content-type") or "")
 
 
 def is_safe(el: dict) -> bool:
@@ -160,29 +168,35 @@ def is_search_field(el: dict) -> bool:
     return el.get("type") == "search" or bool(SEARCH_RE.search(hay))
 
 
-class LLMExplorer:
-    def __init__(self, explorer, decide=None, max_steps: int = 20, goal: str = "", log=print,
-                 backend: str = "auto"):
-        self.x = explorer
-        self.page = explorer.page
-        self.domain = base_domain(urlparse(explorer.start).hostname or "")
+class ExploreState:
+    """O "cérebro" do explorador, sem navegador: filtra a observação pelas regras de segurança, mede
+    endpoints novos, monta o prompt, pergunta ao Claude e valida a resposta.
+
+    Usado pelo explorador do Playwright (LLMExplorer, abaixo) e pela extensão do navegador, que
+    observa e clica na aba do usuário e consulta este estado pelo `apirev serve`.
+    """
+
+    def __init__(self, start_url: str, max_steps: int = 20, goal: str = "", robots_allowed=None,
+                 backend: str = "auto", decide=None):
+        self.domain = base_domain(urlparse(start_url).hostname or "")
         self.max_steps = max_steps
         self.goal = goal
-        self.log = log
+        self.robots_allowed = robots_allowed or (lambda url: True)
         self.backend = backend
         self.decide = decide or self._ask_claude
         self.endpoints: list[str] = []
         self._seen: set[str] = set()
         self._siblings: dict[str, set] = {}
         self.history: list[dict] = []
-        self.page.on("request", self._on_request)
-        self.page.context.on("page", self._close_popup)
+        self.stale = 0
+        self.offered: dict[int, dict] = {}
 
-    # ------------------------------------------------------------ observação
+    # ------------------------------------------------------------ endpoints
 
-    def _on_request(self, request):
-        key = endpoint_key(request)
-        if not key or not in_site(request.url, self.domain):
+    def add_request(self, method: str, url: str, rtype: str, post_data: str | None = None,
+                    content_type: str = "") -> None:
+        key = endpoint_key_raw(method, url, rtype, post_data, content_type)
+        if not key or not in_site(url, self.domain):
             return
         key = self._collapse(key)
         if key not in self._seen:
@@ -210,26 +224,20 @@ class LLMExplorer:
             self._seen.add(merged)
         return merged
 
-    def _close_popup(self, page):
-        # Abas novas tiram o foco da exploração; o que elas carregaram já ficou no HAR.
-        try:
-            page.close()
-        except Exception:
-            pass
+    # ------------------------------------------------------------ observação e decisão
 
-    def snapshot(self) -> dict:
-        snap = self.page.evaluate(SNAPSHOT_JS, {"max": MAX_ELEMENTS * 2})
+    def filter(self, snap: dict) -> dict:
         elements = []
         for el in snap["elements"]:
-            if el["href"] and (not in_site(el["href"], self.domain) or not self.x.robots.allowed(el["href"])):
+            if el.get("href") and (not in_site(el["href"], self.domain) or not self.robots_allowed(el["href"])):
                 continue
             if not is_safe(el):
                 continue
             elements.append(el)
             if len(elements) >= MAX_ELEMENTS:
                 break
-        snap["elements"] = elements
-        return snap
+        self.offered = {el["id"]: el for el in elements}
+        return {**snap, "elements": elements}
 
     def describe(self, snap: dict) -> str:
         lines = [f"Page: {_mask_url(snap['url'])}", f"Title: {snap['title'][:120]}"]
@@ -237,16 +245,16 @@ class LLMExplorer:
             lines.append(f"User goal: {self.goal}")
         lines.append("\nElements (id | kind | text | link):")
         for el in snap["elements"]:
-            kind = el["role"] or el["tag"]
+            kind = el.get("role") or el["tag"]
             if is_search_field(el):
                 kind = "search-field"
             link = ""
-            if el["href"]:
+            if el.get("href"):
                 u = urlparse(el["href"])
                 link = u.path + (f"?{u.query[:60]}" if u.query else "")
                 if (u.hostname or "") != (urlparse(snap["url"]).hostname or ""):
                     link = f"{u.hostname}{link}"
-            vis = "" if el["inView"] else " (below)"
+            vis = "" if el.get("inView", True) else " (below)"
             lines.append(f"{el['id']} | {kind}{vis} | {el['text'][:70]} | {link}")
         lines.append("\nActions so far (action → new endpoints):")
         for h in self.history[-15:]:
@@ -261,6 +269,63 @@ class LLMExplorer:
     def _ask_claude(self, prompt: str) -> dict:
         from llm.client import ask_json
         return ask_json(SYSTEM, prompt, ACTION_SCHEMA, backend=self.backend, effort="low", max_tokens=2000)
+
+    def check(self, action: dict) -> str | None:
+        """Motivo da recusa, ou None se a ação pode ser executada. A regra vale para qualquer executor."""
+        kind = action.get("action")
+        if kind not in ("click", "hover", "search", "scroll", "back", "done"):
+            return f"ação desconhecida {kind!r} recusada"
+        if kind in ("click", "hover", "search"):
+            el = self.offered.get(action.get("element", -1))
+            if el is None:
+                return f"{kind} recusado: elemento {action.get('element')} não está na lista"
+            if kind == "search":
+                if not is_search_field(el):
+                    return f"search recusado: '{el['text'][:40]}' não é campo de busca"
+                if not (action.get("text") or "").strip():
+                    return "search recusado: texto vazio"
+            if kind == "click" and el["tag"] == "input" and el.get("type") not in ("checkbox", "radio", "button"):
+                return "click recusado: é um campo de texto; use search"   # checkbox abre menus (Wikipédia)
+        return None
+
+    def record(self, desc: str, new: int, reason: str = "") -> str | None:
+        """Anota o resultado de uma ação; devolve o motivo para parar, se houver."""
+        self.history.append({"desc": desc, "new": new, "reason": reason})
+        self.stale = 0 if new else self.stale + 1
+        if self.stale >= STALE_LIMIT:
+            return f"{STALE_LIMIT} ações seguidas sem endpoint novo"
+        if len(self.history) >= self.max_steps:
+            return "limite de ações"
+        return None
+
+
+class LLMExplorer:
+    """Executor do Playwright: observa e age na página do navegador automatizado."""
+
+    def __init__(self, explorer, decide=None, max_steps: int = 20, goal: str = "", log=print,
+                 backend: str = "auto"):
+        self.x = explorer
+        self.page = explorer.page
+        self.log = log
+        self.state = ExploreState(explorer.start, max_steps, goal, explorer.robots.allowed, backend, decide)
+        self.domain = self.state.domain
+        self.page.on("request", lambda r: self.state.add_request(
+            r.method, r.url, r.resource_type, _post_data(r), r.headers.get("content-type") or ""))
+        self.page.context.on("page", self._close_popup)
+
+    @property
+    def endpoints(self):
+        return self.state.endpoints
+
+    def _close_popup(self, page):
+        # Abas novas tiram o foco da exploração; o que elas carregaram já ficou no HAR.
+        try:
+            page.close()
+        except Exception:
+            pass
+
+    def snapshot(self) -> dict:
+        return self.state.filter(self.page.evaluate(SNAPSHOT_JS, {"max": MAX_ELEMENTS * 2}))
 
     # ------------------------------------------------------------ ação
 
@@ -286,10 +351,10 @@ class LLMExplorer:
 
     def act(self, action: dict, snap: dict) -> str:
         kind = action["action"]
-        els = {el["id"]: el for el in snap["elements"]}
-        el = els.get(action.get("element", -1))
-        if kind in ("click", "hover", "search") and el is None:
-            return f"{kind} recusado: elemento {action.get('element')} não está na lista"
+        refused = self.state.check(action)
+        if refused:
+            return refused
+        el = self.state.offered.get(action.get("element", -1))
         if kind == "scroll":
             self.x.scroll(3)
             return "scroll"
@@ -306,11 +371,7 @@ class LLMExplorer:
             self.page.mouse.move(5, 5)
             return f"hover '{el['text'][:40]}'"
         if kind == "search":
-            if not is_search_field(el):
-                return f"search recusado: '{el['text'][:40]}' não é campo de busca"
             text = (action.get("text") or "").strip()[:60]
-            if not text:
-                return "search recusado: texto vazio"
             loc.click(timeout=3000)
             # Pelo teclado, no elemento com foco: vários sites trocam o <input> por outro ao clicar
             # (a Wikipédia faz isso), e o elemento marcado deixa de existir.
@@ -324,11 +385,9 @@ class LLMExplorer:
             self._settle()
             return f"search '{text}'"
         # click
-        if el["tag"] == "input" and el.get("type") not in ("checkbox", "radio", "button"):
-            return "click recusado: é um campo de texto; use search"   # checkbox abre menus (Wikipédia)
         loc.click(timeout=4000)
         self._settle()
-        if not in_site(self.page.url, self.domain):
+        if not in_site(self.page.url, self.state.domain):
             self.log(f"  saiu do site ({urlparse(self.page.url).hostname}); voltando")
             self.page.go_back(wait_until="domcontentloaded")
             self._settle()
@@ -339,23 +398,26 @@ class LLMExplorer:
     # ------------------------------------------------------------ laço
 
     def run(self) -> dict:
-        stale = 0
-        for step in range(self.max_steps):
+        st = self.state
+        while len(st.history) < st.max_steps:
             snap = self.snapshot()
             if not snap["elements"]:
                 self.log("  nenhum elemento seguro na página; voltando")
                 self.page.go_back(wait_until="domcontentloaded")
                 self._settle()
+                if st.record("back (página sem elementos seguros)", 0):
+                    break
                 continue
             try:
-                action = self.decide(self.describe(snap))
+                action = st.decide(st.describe(snap))
             except Exception as exc:
                 self.log(f"  o Claude não respondeu ({exc}); parando a exploração")
                 break
+            step = len(st.history) + 1
             if action["action"] == "done":
-                self.log(f"[{step + 1}] fim: {action.get('reason', '')}")
+                self.log(f"[{step}] fim: {action.get('reason', '')}")
                 break
-            before = len(self.endpoints)
+            before = len(st.endpoints)
             try:
                 desc = self.act(action, snap)
             except Exception as exc:
@@ -363,12 +425,19 @@ class LLMExplorer:
                     raise
                 first = str(exc).strip().splitlines()[0][:120] if str(exc).strip() else ""
                 desc = f"{action['action']} falhou ({type(exc).__name__}: {first})"
-            new = len(self.endpoints) - before
-            self.history.append({"desc": desc, "new": new, "reason": action.get("reason", "")})
-            self.log(f"[{step + 1}] {desc} → +{new} endpoints  · {action.get('reason', '')[:90]}")
-            stale = 0 if new else stale + 1
-            if stale >= STALE_LIMIT:
-                self.log(f"  {STALE_LIMIT} ações seguidas sem endpoint novo; parando")
+            new = len(st.endpoints) - before
+            stop = st.record(desc, new, action.get("reason", ""))
+            self.log(f"[{step}] {desc} → +{new} endpoints  · {action.get('reason', '')[:90]}")
+            if stop:
+                if stop != "limite de ações":
+                    self.log(f"  {stop}; parando")
                 break
-        self.log(f"Exploração: {len(self.history)} ações, {len(self.endpoints)} endpoints distintos.")
-        return {"steps": len(self.history), "endpoints": list(self.endpoints)}
+        self.log(f"Exploração: {len(st.history)} ações, {len(st.endpoints)} endpoints distintos.")
+        return {"steps": len(st.history), "endpoints": list(st.endpoints)}
+
+
+def _post_data(request):
+    try:
+        return request.post_data
+    except Exception:
+        return None

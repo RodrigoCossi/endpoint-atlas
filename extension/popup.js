@@ -36,6 +36,24 @@ async function refresh() {
     $("recSite").textContent = st.site;
     $("clock").textContent = fmtClock(Date.now() - st.startedAt);
     fill("s", st);
+    const ex = st.explore;
+    const running = !!ex?.running;
+    $("exploreIdle").hidden = running;
+    $("exploreRun").hidden = !running;
+    $("exploreBtn").disabled = !st.server;
+    $("exServerHint").hidden = !!st.server;
+    if (running) {
+      $("exTitle").textContent = ex.thinking ? "Claude pensando…" : "Claude explorando";
+      $("exStep").textContent = `${ex.step}/${ex.steps}`;
+      $("exDesc").textContent = ex.desc || "—";
+      $("exReason").textContent = ex.reason || "";
+      $("exEndpoints").textContent = ex.endpoints ?? 0;
+    }
+    $("exDone").hidden = !(ex && !running && ex.finished && !ex.error);
+    if (ex && !running && ex.finished) {
+      $("exDone").textContent = `Exploração terminou (${ex.finished}): ${ex.step} ações, ${ex.endpoints} endpoints distintos.`;
+    }
+    error("exError", ex?.error ? `Exploração parou: ${ex.error}` : "");
   } else if (st.state === "stopped") {
     show("stopped");
     $("doneSite").textContent = st.site;
@@ -61,6 +79,16 @@ $("startBtn").onclick = async () => {
 };
 
 $("stopBtn").onclick = async () => { $("stopBtn").disabled = true; await send("stop"); $("stopBtn").disabled = false; refresh(); };
+
+$("exploreBtn").onclick = async () => {
+  error("exError", "");
+  const steps = Math.max(1, Math.min(50, parseInt($("exSteps").value, 10) || 15));
+  const r = await send("explore", { options: { steps, goal: $("exGoal").value.trim() } });
+  if (!r.ok) error("exError", r.error);
+  refresh();
+};
+
+$("exStopBtn").onclick = async () => { await send("stopExplore"); refresh(); };
 
 $("discardBtn").onclick = async () => { await send("discard"); refresh(); };
 
