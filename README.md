@@ -123,7 +123,8 @@ including WebSocket.
 
 ## What ends up in `out/`
 - `report.html` — everything on one page: Swagger UI per REST host and, per GraphQL endpoint, schema,
-  operations and persisted queries. Opens in any browser (the Swagger look comes from the CDN).
+  operations and persisted queries. Opens in any browser, offline: Swagger UI is a pinned local copy
+  in `assets/` (no CDN).
 - `openapi-<host>.yaml` — valid OpenAPI 3.0.3 (checked with `openapi-spec-validator` in the tests);
   repeated objects become `components/schemas` + `$ref`.
 - `asyncapi-<host>.yaml` — WebSocket: one channel per URL, messages per direction grouped by the
@@ -164,6 +165,19 @@ localStorage are stored in `~/.config/apirev/state/<domain>.json` (mode 600, out
   (the same token reappearing anywhere), including in WebSocket frames (JSON nested in a
   string, IRC's `PASS oauth:…`, STOMP's `passcode:`). `*.har`, `*.ws.json`, `*.bodies.json` and `out/`
   never go into git.
+- Logged-in captures: the logged-in user's name, login, e-mail and phone are found in "current user"
+  responses (`/me`, `/whoami`, `currentUser`, `viewer`...) and masked everywhere too (URLs, examples,
+  frames), so they don't end up in the generated files or in what Claude reads.
+- **Prompt injection.** Web pages are untrusted: a site can write text meant to hijack the AI. Defences:
+  Claude runs with no tools at all (no shell, files or network) and can only answer in a fixed format
+  (one of six actions on a numbered element); every answer is validated in code; dangerous elements
+  (login/logout, buy, pay, delete, post, settings, account) never reach it; it only types into search
+  fields and never leaves the site; it never sees cookies or tokens, and its page view has account data,
+  e-mails and phone numbers replaced by `[you]`, `[email]`, `[phone]`. In the worst case a hijacked
+  Claude wastes steps or writes a bad description; it has nothing to leak and no way to act outside the
+  page.
+- `report.html` escapes everything that came from the site (including the OpenAPI JSON embedded in
+  its script), so a response can't run JavaScript in the report.
 - Sites with anti-bot protection (e.g. DataDome on nytimes.com) block the automated browser; the capture
   detects it, warns and stops. apirev does not bypass these protections.
 - New API type = new module in `plugins/` with `@register`, `priority`, `detect/ingest/emit`.

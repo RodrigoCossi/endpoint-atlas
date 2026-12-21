@@ -416,3 +416,51 @@ def test_report_site_data_cannot_break_out_of_script():
     assert "alert(1)</script>" not in page
     spec = re.search(r"const specs = (.*?);\n", page).group(1)
     assert json.loads(spec)["rest-0"]["paths"]["/a"]["get"]["description"] == evil
+
+
+def test_account_data_masked_everywhere(tmp_path):
+    """The logged-in user's name/login/e-mail, learned from /me or currentUser, disappears from the capture."""
+    from core.har import load_capture
+    gql = [{"data": {"currentUser": {"id": "77", "login": "ana_dev", "displayName": "Ana_Dev"}}}]
+    entries = [
+        entry("https://x.example.com/api/v1/me", resp_body={"name": "Ana Silva", "email": "ana@corp.example"}),
+        entry("https://x.example.com/gql", method="POST", req_body={"query": "{currentUser{login}}"}, resp_body=gql),
+        entry("https://x.example.com/users/ana_dev/videos", resp_body={"owner": "ANA_DEV", "title": "Ana Silva live",
+                                                                       "other": "ana_developer"}),
+    ]
+    h = tmp_path / "a.har"
+    h.write_text(json.dumps(har(entries)))
+    out = json.dumps(load_capture(str(h))[0])
+    import re
+    for v in ("Ana Silva", "ana_dev", "ANA_DEV", "ana@corp.example"):
+        assert not re.search(re.escape(v) + r"(?!\w)", out), v
+    assert "/users/***/videos" in out
+    assert "ana_developer" in out            # whole words only: a longer name is someone else
+    assert 'displayName' in out              # field names stay
+
+
+def test_explorer_prompt_hides_account_data():
+    from capture.llm_explorer import ExploreState
+    x = ExploreState("https://www.example.com/", decide=lambda p: {"action": "done"})
+    x.add_response("https://www.example.com/api/whoami", json.dumps({"username": "rcossi"}))
+    x.add_response("https://evil.example.org/api/me", json.dumps({"username": "Products"}))   # other site: ignored
+    snap = x.filter({"url": "https://www.example.com/u/rcossi", "title": "rcossi's page", "elements": [
+        {"id": 1, "tag": "a", "text": "rcossi", "href": "https://www.example.com/u/rcossi?token=abc12345678"},
+        {"id": 2, "tag": "a", "text": "Products", "href": "https://www.example.com/products"},
+        {"id": 3, "tag": "span", "text": "write to rc@mail.example or +55 11 91234-5678"}]})
+    prompt = x.describe(snap)
+    assert "rcossi" not in prompt and "[you]" in prompt
+    assert "rc@mail.example" not in prompt and "[email]" in prompt
+    assert "91234" not in prompt and "[phone]" in prompt
+    assert "abc12345678" not in prompt
+    assert "Products" in prompt
+
+
+def test_report_uses_local_swagger_ui(tmp_path):
+    import cli
+    h = tmp_path / "a.har"
+    h.write_text(json.dumps(har([entry("https://x.example.com/api/items/1", resp_body={"id": 1})])))
+    cli.analyze(str(h), str(tmp_path / "out"), introspect=False, log=lambda *a: None)
+    page = (tmp_path / "out" / "report.html").read_text()
+    assert "unpkg.com" not in page and 'src="assets/swagger-ui-bundle.js"' in page
+    assert (tmp_path / "out" / "assets" / "swagger-ui-bundle.js").stat().st_size > 1_000_000

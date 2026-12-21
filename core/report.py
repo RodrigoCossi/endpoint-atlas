@@ -1,6 +1,6 @@
 """HTML report of an analysis: a single file that opens in any browser.
 
-- One tab per REST host with Swagger UI (loaded from the unpkg CDN; needs internet for the visuals).
+- One tab per REST host with Swagger UI (a pinned local copy, copied next to the report: no CDN).
 - One tab per GraphQL endpoint: SDL schema, operations with text and hash-only persisted queries.
 The data is embedded in the HTML (already masked), so the file can be sent to another device.
 """
@@ -8,11 +8,25 @@ from __future__ import annotations
 
 import html
 import json
+import os
+import shutil
 from datetime import date
 
 
 def _esc(s) -> str:
     return html.escape(str(s), quote=True)
+
+
+VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor", "swagger-ui")
+
+
+def copy_assets(out_dir: str) -> None:
+    """Swagger UI 5.36.0 (pinned, verified copy in core/vendor) next to the report: works offline and does
+    not run third-party code from a CDN."""
+    dest = os.path.join(out_dir, "assets")
+    os.makedirs(dest, exist_ok=True)
+    for name in ("swagger-ui-bundle.js", "swagger-ui.css", "LICENSE", "NOTICE"):
+        shutil.copyfile(os.path.join(VENDOR, name), os.path.join(dest, name))
 
 
 def _script_json(obj) -> str:
@@ -151,7 +165,7 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>apirev · {_esc(site)}</title>
-<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+<link rel="stylesheet" href="assets/swagger-ui.css">
 <style>
   :root {{ --bg:#f6f7f9; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --rest:#2563eb; --gql:#db2777; --ws:#059669; }}
   * {{ box-sizing:border-box; }}
@@ -200,7 +214,7 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
 </header>
 <nav>{nav}</nav>
 {''.join(panels)}
-<script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script src="assets/swagger-ui-bundle.js"></script>
 <script>
   const specs = {_script_json(rest_specs)};
   const loaded = {{}};

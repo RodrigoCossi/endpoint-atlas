@@ -22,8 +22,12 @@ import random
 import re
 from urllib.parse import urlparse
 
-from core.har import _mask_url
+from core.har import _mask_url, account_re, account_values_from_response
 from plugins.rest import template_path
+
+# Personal data that may be on any page: never sent to the model.
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+PHONE_RE = re.compile(r"\+\d[\d\s().-]{7,}\d|\(\d{2,3}\)\s?\d{4,5}-?\d{4}")
 
 DENY_RE = re.compile(
     r"log ?out|sign ?out|\bsair\b|log ?in\b|sign ?in|\bentrar\b|register|sign ?up|cadastr|create account|"
@@ -190,6 +194,8 @@ class ExploreState:
         self.history: list[dict] = []
         self.stale = 0
         self.offered: dict[int, dict] = {}
+        self.account: set[str] = set()   # the logged-in user's name/login/e-mail, seen in responses
+        self._account_rx = None
 
     # ------------------------------------------------------------ endpoints
 
@@ -202,6 +208,21 @@ class ExploreState:
         if key not in self._seen:
             self._seen.add(key)
             self.endpoints.append(key)
+
+    def add_response(self, url: str, text: str | None) -> None:
+        """Learns the logged-in user's name/login/e-mail from responses such as /me or currentUser."""
+        if not text or not in_site(url, self.domain):
+            return
+        found = account_values_from_response(url, text[:2_000_000]) - self.account
+        if found:
+            self.account |= found
+            self._account_rx = account_re(self.account)
+
+    def redact(self, text: str) -> str:
+        """Removes account data, e-mails and phone numbers from what goes to the model."""
+        if self._account_rx is not None:
+            text = self._account_rx.sub("[you]", text)
+        return PHONE_RE.sub("[phone]", EMAIL_RE.sub("[email]", text))
 
     def _collapse(self, key: str) -> str:
         """`GET …/page/summary/Iliad` and `…/summary/Sappho` are the same endpoint: from the second
@@ -251,7 +272,8 @@ class ExploreState:
             link = ""
             if el.get("href"):
                 u = urlparse(el["href"])
-                link = u.path + (f"?{u.query[:60]}" if u.query else "")
+                masked = urlparse(_mask_url(el["href"]))
+                link = masked.path + (f"?{masked.query[:60]}" if masked.query else "")
                 if (u.hostname or "") != (urlparse(snap["url"]).hostname or ""):
                     link = f"{u.hostname}{link}"
             vis = "" if el.get("inView", True) else " (below)"
@@ -264,7 +286,7 @@ class ExploreState:
         lines.append(f"\nEndpoints seen so far ({len(self.endpoints)}):")
         lines += [f"- {e}" for e in self.endpoints[-60:]]
         lines.append(f"\nStep {len(self.history) + 1} of {self.max_steps}.")
-        return "\n".join(lines)
+        return self.redact("\n".join(lines))
 
     def _ask_claude(self, prompt: str) -> dict:
         from llm.client import ask_json
@@ -324,7 +346,16 @@ class LLMExplorer:
         except Exception:
             pass
 
+    def _read_account_data(self):
+        pending, self.x.api_responses[:] = list(self.x.api_responses), []
+        for r in pending:
+            try:
+                self.state.add_response(r.url, r.text())
+            except Exception:   # body already gone (navigation) or not text
+                pass
+
     def snapshot(self) -> dict:
+        self._read_account_data()
         return self.state.filter(self.page.evaluate(SNAPSHOT_JS, {"max": MAX_ELEMENTS * 2}))
 
     # ------------------------------------------------------------ action

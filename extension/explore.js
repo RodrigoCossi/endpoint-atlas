@@ -156,6 +156,12 @@ export async function explore({ server, tabId, builder, steps, goal, status, sho
   const start = await post(server, "/explore/start", { url: tab.url, steps, goal });
   Object.assign(status, { running: true, step: 0, steps: start.steps, endpoints: 0, desc: "", reason: "",
                           error: null, finished: null });
+  if (!builder.sawDocument) {
+    // Recording started on an already loaded page: the site's startup calls (e.g. /me, with the
+    // user's name) were missed, so account data could not be hidden from Claude. Reload once.
+    await chrome.tabs.reload(tabId);
+    await waitQuiet(builder);
+  }
   builder.takeApi(); // what came before the exploration does not count as new for it
   let result = null;
   while (!shouldStop()) {
@@ -169,7 +175,8 @@ export async function explore({ server, tabId, builder, steps, goal, status, sho
     }
     status.thinking = true;
     const a = await post(server, "/explore/step", { session: start.session, snapshot,
-                                                    requests: builder.takeApi(), result });
+                                                    requests: builder.takeApi(),
+                                                    responses: builder.takeResponses(), result });
     status.thinking = false;
     Object.assign(status, { step: a.step, endpoints: a.endpoints, reason: a.reason || "" });
     if (a.last) status.lastNew = a.last.new;

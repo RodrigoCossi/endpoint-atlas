@@ -60,3 +60,12 @@ GitHub: RodrigoCossi/apirev, **private — never make it public**. Commits with 
   DEFAULT_BANNERS (they match Portuguese page text), demo-site link "segredo". README has an intro +
   `docs/images/` (architecture.svg, report/popup screenshots; regenerate from twitch.har/wikipedia.har with
   Playwright, popup via `page.route` + mocked `chrome`) and a Mermaid diagram of the explorer.
+- Prompt-injection hardening (2026-12-21): account data (name/login/e-mail/phone from `/me`, `whoami`,
+  `currentUser`, `viewer`... responses) is masked like secrets in `load_capture` (`core/har.py`
+  `account_values`/`scrub_values`, whole words, values only) and replaced by `[you]` in the explorer prompt
+  (`ExploreState.add_response/redact`, plus `[email]`, `[phone]`, masked link queries). The extension sends
+  JSON responses to serve for this (`respLog`, never forwarded to Claude) and reloads the tab once at explore
+  start if the recording began on an already loaded page (otherwise /me was missed: caught by the test).
+  `report.html` escapes the embedded OpenAPI JSON (`_script_json`; a `</script>` in a response used to run
+  JS in the report). Swagger UI is vendored in `core/vendor/swagger-ui` (5.36.0, sha512 in VERSION) and copied
+  to `out/<dir>/assets/`; no CDN. 103 tests.

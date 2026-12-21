@@ -73,7 +73,14 @@ export class HarBuilder {
     this.pending = new Set();
     this.stats = { requests: 0, api: 0, frames: 0, sockets: 0, hosts: new Set() };
     this.apiLog = [];            // API calls since the last read (for the explorer to measure novelty)
+    this.respLog = [];           // JSON API responses since the last read (apirev serve finds account data in them)
     this.lastActivity = Date.now();
+  }
+
+  takeResponses() {
+    const out = this.respLog;
+    this.respLog = [];
+    return out;
   }
 
   takeApi() {
@@ -96,6 +103,7 @@ export class HarBuilder {
           this._finish(k, prev);
         }
         const rec = { request: p.request, type: p.type || "Other", wallTime: p.wallTime, ts: p.timestamp };
+        if (p.type === "Document") this.sawDocument = true;
         const ctype = Object.entries(p.request.headers || {})
           .find(([h]) => h.toLowerCase() === "content-type")?.[1] || "";
         if (["XHR", "Fetch", "EventSource"].includes(p.type) || /grpc/i.test(ctype)) {
@@ -131,7 +139,13 @@ export class HarBuilder {
         rec.encoded = p.encodedDataLength;
         if (this._wantsBody(rec) && p.encodedDataLength <= MAX_BODY) {
           const job = send("Network.getResponseBody", { requestId: p.requestId })
-            .then((b) => { rec.body = b; })
+            .then((b) => {
+              rec.body = b;
+              if (["XHR", "Fetch"].includes(rec.type) && !b.base64Encoded && /json/i.test(rec.response?.mimeType || "")) {
+                if (this.respLog.length >= 150) this.respLog.shift();   // keep the latest ones
+                this.respLog.push({ url: rec.request.url, text: b.body.slice(0, 100000) });
+              }
+            })
             .catch(() => {})
             .finally(() => { this.pending.delete(job); this._finish(k, rec); });
           this.pending.add(job);
