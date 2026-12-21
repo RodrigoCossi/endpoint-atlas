@@ -129,6 +129,7 @@ def test_claude_code_backend_needs_token(monkeypatch, tmp_path):
 
     from llm import refine
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-    monkeypatch.setattr(refine, "TOKEN_FILE", str(tmp_path / "none"))
+    from llm import client
+    monkeypatch.setattr(client, "TOKEN_FILE", str(tmp_path / "none"))
     with pytest.raises(RuntimeError, match="setup-token"):
         refine.review_via_claude_code({}, query_fn=lambda **k: None)

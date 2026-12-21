@@ -13,8 +13,27 @@ bin/apirev capture https://site.com --har site.har                              
 bin/apirev analyze a.har b.har --out out/ [--domain site.com] [--llm]           # vários HARs somados
 bin/apirev login https://site.com             # você entra no site uma vez, numa janela; a sessão fica salva
 bin/apirev run https://site.com --state site.com --har s.har                    # captura já logado
-.venv/bin/python -m pytest -q            # 96 testes (os de navegador: -m "not browser" para pular)
+.venv/bin/python -m pytest -q            # 98 testes (os de navegador: -m "not browser" para pular)
 ```
+
+## Explorador automático com o Claude (`--explore N`)
+```bash
+bin/apirev run https://www.twitch.tv/directory --explore 15 --har t.har --out out/twitch
+bin/apirev run https://site.com --explore 20 --goal "busca e páginas de produto"
+```
+A cada passo o Claude recebe a página (URL, título, lista numerada dos elementos clicáveis), o
+histórico (ação → quantos endpoints **novos** ela revelou) e os endpoints já vistos, e escolhe uma
+ação: clicar, passar o mouse, buscar, rolar, voltar ou parar. Ele procura *tipos* de página diferentes
+(lista, detalhe, busca, perfil...) em vez de repetir o mesmo. Para sozinho depois de 6 ações sem nada
+novo. Com roteiro (`--profile`), a exploração vem depois dele.
+
+As regras ficam no código, não só no prompt (o texto da página é de terceiros): login/logout,
+compra, pagamento, publicar, enviar, seguir, apagar, denunciar, configurações e conta nem chegam à
+lista; só campos de busca são preenchidos; nada fora do domínio nem proibido pelo robots.txt; abas
+novas são fechadas. Usa o mesmo backend do `--llm` (API ou assinatura do Claude Code).
+
+Medido em 2026-12-21: Twitch, 15 ações → 145 operações GraphQL e 177 tipos no schema (o roteiro
+manual dava 18 operações e 45 tipos); Wikipédia → os mesmos 3 endpoints do roteiro (a API dela é pequena).
 
 ## Extensão de navegador (você navega, ela grava)
 `extension/` é uma extensão do Chromium/Chrome (Manifest V3). Ela grava o tráfego da aba enquanto

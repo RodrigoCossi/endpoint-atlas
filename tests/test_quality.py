@@ -374,3 +374,23 @@ def test_scrub_secret_after_backslash_keeps_valid_structure():
     out = scrub(e, {"u0026tok_9988776655", "tok_9988776655"})
     assert out["response"]["content"]["text"] == "a=1\\***" + " fim"
     assert out["n"] == 1
+
+
+def test_explorer_novelty_collapses_sibling_paths():
+    from capture.llm_explorer import LLMExplorer, is_safe, is_search_field
+    x = LLMExplorer.__new__(LLMExplorer)
+    x._seen, x._siblings, x.endpoints, x.domain = set(), {}, [], "wikipedia.org"
+
+    class R:
+        def __init__(self, url):
+            self.url, self.resource_type, self.method, self.headers, self.post_data = url, "fetch", "GET", {}, None
+    for t in ("Iliad", "Sappho", "Pindar"):
+        x._on_request(R(f"https://en.wikipedia.org/api/rest_v1/page/summary/{t}"))
+    x._on_request(R("https://ads.example.net/track"))         # fora do site: ignorado
+    assert x.endpoints == ["GET en.wikipedia.org/api/rest_v1/page/summary/{…}"]
+
+    assert not is_safe({"tag": "button", "text": "Log out", "href": ""})
+    assert not is_safe({"tag": "a", "text": "x", "href": "https://s.com/checkout"})
+    assert is_safe({"tag": "a", "text": "Videos", "href": "https://s.com/videos"})
+    assert is_search_field({"tag": "input", "type": "search", "name": "", "placeholder": "", "text": ""})
+    assert not is_search_field({"tag": "input", "type": "text", "name": "email", "placeholder": "", "text": ""})

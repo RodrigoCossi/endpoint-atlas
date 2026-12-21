@@ -39,7 +39,8 @@ def cmd_capture(args) -> dict:
         state = load_state(args.state)
         print(f"Usando a sessão logada {state}")
     result = capture(args.url, args.har, load_profile(args.profile), args.headed, _vars(args.var),
-                     ignore_robots=args.ignore_robots, state=state)
+                     ignore_robots=args.ignore_robots, state=state, explore=args.explore, goal=args.goal or "",
+                     llm_backend=getattr(args, "llm_backend", "auto"))
     print(f"\nHAR salvo em {result['har']}")
     return result
 
@@ -171,6 +172,9 @@ def main(argv=None):
         p.add_argument("--ignore-robots", action="store_true",
                        help="não respeita o robots.txt do site (padrão: respeita)")
         p.add_argument("--state", help="sessão salva por 'apirev login' (nome ou caminho .json)")
+        p.add_argument("--explore", type=int, default=0, metavar="N",
+                       help="o Claude explora o site sozinho por até N ações, buscando endpoints novos")
+        p.add_argument("--goal", help="foco da exploração, ex.: 'busca e páginas de produto'")
 
     def analyze_args(p):
         p.add_argument("--out", default="out", help="pasta de saída")
@@ -186,6 +190,7 @@ def main(argv=None):
 
     p = sub.add_parser("capture", help="navega e grava um HAR")
     capture_args(p)
+    p.add_argument("--llm-backend", choices=["auto", "api", "claude-code"], default="auto")
     p = sub.add_parser("analyze", help="lê um ou mais HARs e gera OpenAPI/SDL")
     p.add_argument("har", nargs="+", help="um ou mais arquivos HAR (sessões somadas)")
     analyze_args(p)

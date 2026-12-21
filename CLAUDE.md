@@ -44,4 +44,10 @@ GitHub: RodrigoCossi/apirev, **privado — nunca tornar público**. Commits com 
   saída em `out/<host>-<data>/`). Testada de verdade no Twitch (gravar → Analisar → relatório). Bug achado
   e corrigido: `scrub` trocava segredos no JSON serializado e quebrava escapes (`\u0026<segredo>`); agora
   percorre a estrutura. 96 testes (`tests/test_extension.py` carrega a extensão no Chromium headless).
+- Explorador com LLM (2026-12-21): `capture/llm_explorer.py`, ação de roteiro `explore_llm`, CLI
+  `--explore N --goal`. Chamada genérica ao Claude em `llm/client.py` (API ou Agent SDK; dentro da API
+  síncrona do Playwright o Agent SDK roda numa thread, senão `asyncio.run` falha). Armadilhas vistas na
+  Wikipédia: o campo de busca é recriado ao clicar (digitar pelo teclado, não pelo locator); links em
+  seções não renderizadas têm caixa mas não recebem mouse (`checkVisibility`); menus são checkboxes.
+  Twitch: 18 → 145 operações GraphQL, 45 → 177 tipos (saída em `out/twitch-explore/`). 98 testes.
 

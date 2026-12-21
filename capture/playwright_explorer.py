@@ -242,6 +242,15 @@ class Explorer:
                 continue
         self.log(f"  passou o mouse em {done} links")
 
+    def explore_llm(self, spec=None):
+        """O Claude decide o que clicar, passo a passo, para achar endpoints novos (capture/llm_explorer.py)."""
+        from capture.llm_explorer import LLMExplorer
+
+        spec = spec or {}
+        self.log(f"→ exploração com o Claude: até {spec.get('steps', 20)} ações")
+        LLMExplorer(self, max_steps=int(spec.get("steps", 20)), goal=spec.get("goal", ""), log=self.log,
+                    backend=getattr(self, "llm_backend", "auto"), decide=getattr(self, "llm_decide", None)).run()
+
     def _click_link(self, url) -> bool:
         """Clica (mouse de verdade) no primeiro <a> visível que aponta para url. False se não achar."""
         marked = self.page.evaluate(
@@ -372,7 +381,8 @@ class BodyRecorder:
 
 def capture(url: str, har_path: str, profile: dict | None = None, headed: bool = False,
             variables: dict | None = None, log=print, ignore_robots: bool = False,
-            state: str | None = None) -> dict:
+            state: str | None = None, explore: int = 0, goal: str = "", llm_backend: str = "auto",
+            llm_decide=None) -> dict:
     """Roda o roteiro e grava o HAR. Devolve {'har': caminho, 'blocked': motivo ou None}."""
     from playwright.sync_api import sync_playwright
 
@@ -382,6 +392,10 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
         raise ValueError("informe uma URL ou um roteiro com 'start'")
     variables = {**(profile.get("vars") or {}), **(variables or {})}
     steps = profile.get("steps") or DEFAULT_STEPS
+    if explore:
+        # Com roteiro: a exploração vem depois dele. Sem roteiro: abre a URL, recusa banners e explora.
+        base = profile.get("steps") or [{"goto": start}, {"dismiss_banners": None}]
+        steps = list(base) + [{"explore_llm": {"steps": explore, "goal": goal}}]
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=not headed)
@@ -399,6 +413,7 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
         bodies.attach(page)
         robots = Robots(start, ignore=ignore_robots, log=log)
         explorer = Explorer(page, start, variables, log, robots)
+        explorer.llm_backend, explorer.llm_decide = llm_backend, llm_decide
         blocked = None
         try:
             explorer.run(steps)

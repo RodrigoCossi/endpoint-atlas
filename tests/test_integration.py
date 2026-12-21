@@ -109,3 +109,49 @@ def test_logged_in_capture_reuses_saved_session(tmp_path):
             text = open(w, errors="replace").read()
             assert "sess_XYZ98765432" not in text, w
             assert "ana.silva@corp.example" not in text, w
+
+
+def test_llm_explorer_safety_and_actions(tmp_path):
+    """Explorador com LLM, com um 'Claude' roteirizado: o que chega ao modelo e o que é executado."""
+    import re as _re
+    prompts = []
+
+    def find(prompt, text):
+        m = _re.search(rf"^(\d+) \| [^|]+ \| {_re.escape(text)}", prompt, _re.M)
+        return int(m.group(1)) if m else -1
+
+    script = [
+        lambda p: {"action": "search", "element": find(p, "Search stories"), "text": "climate", "reason": "r"},
+        lambda p: {"action": "click", "element": find(p, "Show More"), "text": "", "reason": "r"},
+        lambda p: {"action": "click", "element": 999, "text": "", "reason": "inexistente"},
+        lambda p: {"action": "click", "element": find(p, "b"), "text": "", "reason": "r"},
+        lambda p: {"action": "done", "element": -1, "text": "", "reason": "fim"},
+    ]
+
+    def decide(prompt):
+        prompts.append(prompt)
+        return script[len(prompts) - 1](prompt)
+
+    url, srv = serve()
+    Handler.visited.clear()
+    lines = []
+    try:
+        har = str(tmp_path / "explore.har")
+        capture(url, har, {}, log=lines.append, explore=10, llm_decide=decide)
+    finally:
+        srv.shutdown()
+
+    first = prompts[0]
+    for banned in ("Delete account", "Log out", "segredo", "example.org", "Elsewhere"):
+        assert banned not in first, banned
+    assert "search-field" in first
+    log = "\n".join(lines)
+    assert "search 'climate'" in log and "click 'Show More'" in log
+    assert "recusado: elemento 999" in log
+    assert "/story/202" in log
+    assert "/api/v1/danger" not in Handler.visited and "/logout" not in Handler.visited
+    urls = [e["request"]["url"] for e in json.load(open(har))["log"]["entries"]]
+    assert any("/api/v1/search?q=climate" in u for u in urls)
+    assert any("/api/v1/feed" in u for u in urls)
+    assert "+1 endpoints" in log or "+2 endpoints" in log   # a busca revelou endpoint novo
+    assert "Endpoints seen so far" in prompts[1] and "/api/v1/search" in prompts[1]

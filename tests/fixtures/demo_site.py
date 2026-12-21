@@ -11,7 +11,11 @@ from urllib.parse import urlparse
 PAGE = """<html><body><h1>Demo</h1>
 <a href="/story/101">a</a> <a href="/story/202">b</a> <a href="/story/303">c</a>
 <a href="/secret/1">segredo</a>
-<button onclick="load()">Show More</button><div style="height:3000px"></div>
+<button onclick="load()">Show More</button>
+<form role="search" onsubmit="event.preventDefault(); fetch('/api/v1/search?q=' + encodeURIComponent(this.q.value))">
+  <input type="search" name="q" placeholder="Search stories"></form>
+<button onclick="fetch('/api/v1/danger', {method: 'POST'})">Delete account</button>
+<a href="/logout">Log out</a> <a href="https://example.org/elsewhere">Elsewhere</a><div style="height:3000px"></div>
 <script>
 const id = location.pathname.split('/').pop();
 if (/^\\d+$/.test(id)) fetch('/api/v1/stories/' + id + '?lang=en', {headers: {'Authorization': 'Bearer tok_ABC123456789'}});
@@ -98,6 +102,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(b'{"error": "login required"}', "application/json", 401)
             body = {"name": "Ana Silva", "email": "ana.silva@corp.example", "plan": "pro"}
             return self._send(json.dumps(body).encode(), "application/json")
+        if p == "/api/v1/search":
+            return self._send(json.dumps({"results": [{"id": 101, "title": "t101"}], "total": 1}).encode(),
+                              "application/json")
         if p == "/api/v1/feed":
             return self._send(json.dumps({"items": [{"id": 1}], "next": None}).encode(), "application/json")
         return self._send(PAGE.encode(), "text/html")
