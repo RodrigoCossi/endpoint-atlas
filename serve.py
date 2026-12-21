@@ -212,19 +212,33 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(r, dict):
                 st.add_response(str(r.get("url") or ""), str(r.get("text") or "")[:100_000])
         stats = lambda: {"step": len(st.history), "steps": st.max_steps, "endpoints": len(st.endpoints)}  # noqa: E731
+
+        def finish(reason):   # the session ends here: later steps answer "done" without asking Claude
+            st.finished = st.finished or reason or "done"
+            return self._json(200, {"action": "done", "reason": st.finished, "last": sess.get("last"), **stats()})
+
+        if st.finished:
+            return finish(None)
         result = body.get("result")
-        if result:
+        if result and sess.get("awaiting"):   # only the result of an action this server handed out counts
+            sess["awaiting"] = False
             new = len(st.endpoints) - sess["before"]
             stop = st.record(str(result.get("desc") or "?")[:200], new, str(result.get("reason") or "")[:200])
             sess["last"] = {"desc": result.get("desc"), "new": new}
             if stop:
-                return self._json(200, {"action": "done", "reason": stop, "last": sess["last"], **stats()})
+                return finish(stop)
+        if len(st.history) >= st.max_steps:   # hard limit, whatever the client sends
+            return finish("action limit reached")
         snap = body.get("snapshot") or {}
         if not isinstance(snap.get("elements"), list):
             return self._send(400, "invalid snapshot")
         filtered = st.filter(snap)
         if not filtered["elements"]:
+            sess["awaiting"] = False
+            stop = st.record("back (page without safe elements)", 0)
             sess["before"] = len(st.endpoints)
+            if stop:
+                return finish(stop)
             return self._json(200, {"action": "back", "reason": "no safe element on this page",
                                     "last": sess.get("last"), **stats()})
         try:
@@ -232,13 +246,15 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             return self._send(502, f"Claude did not respond: {exc}")
         if action.get("action") == "done":
-            return self._json(200, {"action": "done", "reason": action.get("reason", ""),
-                                    "last": sess.get("last"), **stats()})
+            return finish(action.get("reason") or "done")
         refused = st.check(action)
         if refused:
-            st.record(refused, 0, action.get("reason", ""))
+            stop = st.record(refused, 0, action.get("reason", ""))
+            if stop:
+                return finish(stop)
             return self._json(200, {"action": "skip", "reason": refused, "last": sess.get("last"), **stats()})
         sess["before"] = len(st.endpoints)
+        sess["awaiting"] = True
         el = st.offered.get(action.get("element", -1))
         return self._json(200, {**action, "target": el, "last": sess.get("last"), **stats()})
 
@@ -269,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         host = urlparse(site).hostname or "capture"
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         jid = uuid.uuid4().hex[:10]
-        name = f"{_slug(host)}-{stamp}"
+        name = f"{_slug(host)}-{stamp}-{jid}"   # the job id: same-host jobs in the same second never collide
         job = {"state": "running", "site": site, "site_host": host, "llm": (q.get("llm") or ["0"])[0] == "1",
                "har": os.path.join(CAPTURES, name + ".har"), "out": os.path.join(OUT_ROOT, name),
                "log": [], "error": None, "created": time.time()}

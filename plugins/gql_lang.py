@@ -41,6 +41,18 @@ def tokenize(src: str) -> list[tuple[str, str]]:
     return out
 
 
+def tokenize_spans(src: str):
+    """Like `tokenize`, with offsets: yields (kind, text, start, end) for each significant token."""
+    pos = 0
+    while pos < len(src):
+        m = _TOKEN_RE.match(src, pos)
+        if not m:
+            raise GraphQLSyntaxError(f"unexpected character at {pos}: {src[pos:pos + 20]!r}")
+        pos = m.end()
+        if m.lastgroup != "ws":
+            yield m.lastgroup, m.group(), m.start(), m.end()
+
+
 @dataclass
 class Var:
     name: str
@@ -259,3 +271,120 @@ class _Enum:
 
 def parse(src: str) -> Document:
     return _Parser(src).document()
+
+
+# ---------------------------------------------------------------- SDL (type system) check
+
+_BUILTIN_SCALARS = {"String", "Int", "Float", "Boolean", "ID"}
+
+
+def parse_sdl(src: str) -> dict[str, str]:
+    """Parses the type-system subset apirev emits and checks that every referenced type is defined.
+
+    Covers `schema`, `scalar`, `type`/`interface` (with `implements`), `union`, `enum` and `input`,
+    descriptions, arguments with defaults and directives. Returns {type name: kind}; raises
+    GraphQLSyntaxError on a syntax error or an undefined type reference.
+    """
+    p = _Parser(src)
+    defined: dict[str, str] = {}
+    refs: set[str] = set()
+
+    def skip_desc():
+        while p.peek()[0] in ("string", "block"):
+            p.i += 1
+
+    def ref(t: str):
+        refs.add(t.strip("[]!").strip("[]!"))
+
+    def type_ref():
+        t = p.type_ref()
+        ref(re.sub(r"[\[\]!]", "", t))
+
+    def directives():
+        while p.at("@"):
+            p.take("@")
+            p.take(kind="name")
+            if p.at("("):
+                p.arguments()
+
+    def input_values(close: str):
+        while not p.at(close):
+            skip_desc()
+            p.take(kind="name")
+            p.take(":")
+            type_ref()
+            if p.at("="):
+                p.take("=")
+                p.value()
+            directives()
+
+    while p.peek()[0] != "eof":
+        skip_desc()
+        kw = p.take(kind="name")[1]
+        if kw == "schema":
+            directives()
+            p.take("{")
+            while not p.at("}"):
+                p.take(kind="name")
+                p.take(":")
+                type_ref()
+            p.take("}")
+            continue
+        name = p.take(kind="name")[1]
+        if name in defined:
+            raise GraphQLSyntaxError(f"type defined twice: {name}")
+        if kw == "scalar":
+            directives()
+        elif kw in ("type", "interface"):
+            if p.at("implements"):
+                p.take("implements")
+                if p.at("&"):
+                    p.take("&")
+                ref(p.take(kind="name")[1])
+                while p.at("&"):
+                    p.take("&")
+                    ref(p.take(kind="name")[1])
+            directives()
+            p.take("{")
+            if p.at("}"):
+                raise GraphQLSyntaxError(f"{kw} {name} has no fields")
+            while not p.at("}"):
+                skip_desc()
+                p.take(kind="name")
+                if p.at("("):
+                    p.take("(")
+                    input_values(")")
+                    p.take(")")
+                p.take(":")
+                type_ref()
+                directives()
+            p.take("}")
+        elif kw == "union":
+            directives()
+            p.take("=")
+            if p.at("|"):
+                p.take("|")
+            ref(p.take(kind="name")[1])
+            while p.at("|"):
+                p.take("|")
+                ref(p.take(kind="name")[1])
+        elif kw == "enum":
+            directives()
+            p.take("{")
+            while not p.at("}"):
+                skip_desc()
+                p.take(kind="name")
+                directives()
+            p.take("}")
+        elif kw == "input":
+            directives()
+            p.take("{")
+            input_values("}")
+            p.take("}")
+        else:
+            raise GraphQLSyntaxError(f"unexpected definition: {kw!r}")
+        defined[name] = kw
+    missing = refs - set(defined) - _BUILTIN_SCALARS
+    if missing:
+        raise GraphQLSyntaxError(f"undefined types: {', '.join(sorted(missing))}")
+    return defined

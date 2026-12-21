@@ -168,14 +168,23 @@ localStorage are stored in `~/.config/apirev/state/<domain>.json` (mode 600, out
 - Logged-in captures: the logged-in user's name, login, e-mail and phone are found in "current user"
   responses (`/me`, `/whoami`, `currentUser`, `viewer`...) and masked everywhere too (URLs, examples,
   frames), so they don't end up in the generated files or in what Claude reads.
-- **Prompt injection.** Web pages are untrusted: a site can write text meant to hijack the AI. Defences:
-  Claude runs with no tools at all (no shell, files or network) and can only answer in a fixed format
-  (one of six actions on a numbered element); every answer is validated in code; dangerous elements
-  (login/logout, buy, pay, delete, post, settings, account) never reach it; it only types into search
-  fields and never leaves the site; it never sees cookies or tokens, and its page view has account data,
-  e-mails and phone numbers replaced by `[you]`, `[email]`, `[phone]`. In the worst case a hijacked
-  Claude wastes steps or writes a bad description; it has nothing to leak and no way to act outside the
-  page.
+- **Prompt injection.** Web pages are untrusted: a site can write text meant to hijack the AI. Defences,
+  all enforced in code rather than in the prompt:
+  - Claude runs with no tools (no shell, files or network) and can only answer in a fixed format (one of six
+    actions on a numbered element); every answer is validated before it runs.
+  - Elements that look dangerous (login/logout, buy, pay, delete, post, settings, account) never reach it;
+    neither do submit buttons outside search forms (a `<button>` with no type inside a form counts as submit).
+  - It only types into real search fields, never leaves the site (public-suffix aware: `example.co.uk` is not
+    all of `co.uk`) and respects robots.txt. Right before acting, the element is checked again: if the page
+    swapped it for something else, the action is cancelled.
+  - It never sees cookies or tokens; account data, e-mails, phone numbers, typed input values and sensitive
+    URL parameters are replaced by `[you]`, `[email]`, `[phone]`, `***`.
+  - Refused actions count toward the step limit, so a page can't make it loop forever.
+
+  Limits: the danger filter is a word list plus form semantics, not a guarantee. A destructive action behind
+  an innocent-looking link (a plain `GET /delete?id=1`) would not be recognised. Page titles and link/button
+  text still go to Claude. Use `--explore` on accounts you can afford to touch, and prefer recording while you
+  browse yourself for sensitive accounts.
 - `report.html` escapes everything that came from the site (including the OpenAPI JSON embedded in
   its script), so a response can't run JavaScript in the report.
 - Sites with anti-bot protection (e.g. DataDome on nytimes.com) block the automated browser; the capture

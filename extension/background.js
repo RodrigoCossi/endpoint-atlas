@@ -11,7 +11,18 @@ import { explore } from "./explore.js";
 export const SERVER = "http://127.0.0.1:8765";
 const VERSION = chrome.runtime.getManifest().version;
 
-let rec = null; // {site, startedAt, tabs:Set, builder, state: "recording"|"stopped", follow}
+let rec = null; // {site, startedAt, tabs:Set, builder, state: "starting"|"recording"|"stopped", follow}
+let lastError = null; // why the last start failed (reported by status() while idle)
+
+// start/stop/discard run one at a time: a stop issued during a start waits for it, and vice versa.
+let queue = Promise.resolve();
+function serial(fn) {
+  return (...args) => {
+    const p = queue.then(() => fn(...args));
+    queue = p.catch(() => {});
+    return p;
+  };
+}
 
 function siteOf(url) {
   try { return new URL(url).hostname; } catch { return "capture"; }
@@ -29,30 +40,53 @@ async function badge() {
   }
 }
 
-async function attach(tabId) {
+// Attaches and enables Network; the tab joins `r.tabs` only when both succeed. If enabling fails,
+// the half-attached debugger is detached again.
+async function attach(r, tabId) {
   const target = { tabId };
   await chrome.debugger.attach(target, "1.3");
-  // Network domain only: without Runtime/Page, the page has no way to detect the recording from JS.
-  await chrome.debugger.sendCommand(target, "Network.enable", {
-    maxPostDataSize: 1024 * 1024,
-    maxResourceBufferSize: 20 * 1024 * 1024,
-    maxTotalBufferSize: 200 * 1024 * 1024,
-  });
-  rec.tabs.add(tabId);
+  try {
+    // Network domain only: without Runtime/Page, the page has no way to detect the recording from JS.
+    await chrome.debugger.sendCommand(target, "Network.enable", {
+      maxPostDataSize: 1024 * 1024,
+      maxResourceBufferSize: 20 * 1024 * 1024,
+      maxTotalBufferSize: 200 * 1024 * 1024,
+    });
+  } catch (e) {
+    try { await chrome.debugger.detach(target); } catch {}
+    throw e;
+  }
+  r.tabs.add(tabId);
 }
 
-export async function start(tabId, { follow = true, reload = false } = {}) {
+async function _start(tabId, { follow = true, reload = false } = {}) {
   if (rec?.state === "recording") return status();
   const tab = await chrome.tabs.get(tabId);
   if (!/^https?:/.test(tab.url || "")) throw new Error("Open a website (http/https) in this tab before recording.");
-  rec = { site: siteOf(tab.url), startUrl: tab.url, startedAt: Date.now(), tabs: new Set(),
-          builder: new HarBuilder(), state: "recording", follow, mainTab: tabId,
-          explore: null, stopExplore: false };
-  await attach(tabId);
-  if (reload) await chrome.tabs.reload(tabId); // also captures the calls from the initial load
-  await badge();
+  const r = { site: siteOf(tab.url), startUrl: tab.url, startedAt: Date.now(), tabs: new Set(),
+              builder: new HarBuilder(), state: "starting", follow, mainTab: tabId,
+              explore: null, stopExplore: false };
+  rec = r;
+  try {
+    await attach(r, tabId);
+    r.state = "recording"; // only once the debugger is attached and Network is enabled
+    lastError = null;
+    if (reload) await chrome.tabs.reload(tabId); // also captures the calls from the initial load
+    await badge();
+  } catch (e) {
+    // Roll back to idle: nothing attached, no badge, and a retry starts from scratch.
+    for (const t of r.tabs) {
+      try { await chrome.debugger.detach({ tabId: t }); } catch {}
+    }
+    r.tabs.clear();
+    if (rec === r) rec = null;
+    lastError = String(e?.message || e);
+    try { await badge(); } catch {}
+    throw e;
+  }
   return status();
 }
+export const start = serial(_start);
 
 export async function startExplore({ steps = 15, goal = "" } = {}) {
   if (!rec || rec.state !== "recording") throw new Error("Start recording before exploring.");
@@ -78,7 +112,7 @@ export function stopExplore() {
   return status();
 }
 
-export async function stop() {
+async function _stop() {
   if (!rec || rec.state !== "recording") return status();
   rec.stopExplore = true;
   rec.state = "stopped";
@@ -92,12 +126,15 @@ export async function stop() {
   return status();
 }
 
-export async function discard() {
-  if (rec?.state === "recording") await stop();
+export const stop = serial(_stop);
+
+export const discard = serial(async () => {
+  if (rec?.state === "recording") await _stop();
   rec = null;
+  lastError = null;
   await badge();
   return status();
-}
+});
 
 export function harText() {
   if (!rec) throw new Error("Nothing recorded.");
@@ -105,7 +142,7 @@ export function harText() {
 }
 
 export function status() {
-  if (!rec) return { state: "idle" };
+  if (!rec) return lastError ? { state: "idle", error: lastError } : { state: "idle" };
   return { state: rec.state, site: rec.site, startUrl: rec.startUrl, startedAt: rec.startedAt,
            stoppedAt: rec.stoppedAt || null, tabs: rec.tabs.size, ...rec.builder.summary(),
            explore: rec.explore ? { ...rec.explore } : null };
@@ -159,7 +196,13 @@ chrome.tabs.onCreated.addListener(async (tab) => {
   }
   // Links opened in a new tab from a recorded tab are also recorded.
   if (rec?.state === "recording" && rec.follow && tab.openerTabId && rec.tabs.has(tab.openerTabId)) {
-    try { await attach(tab.id); } catch {}
+    const r = rec;
+    try { await attach(r, tab.id); } catch { return; }
+    // Recording stopped while attaching: do not leave this tab under the debugger.
+    if (rec !== r || r.state !== "recording") {
+      r.tabs.delete(tab.id);
+      try { await chrome.debugger.detach({ tabId: tab.id }); } catch {}
+    }
   }
 });
 

@@ -11,7 +11,7 @@ import json
 import os
 import re
 from typing import Any
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlparse
 
 MASK = "***"
 
@@ -35,7 +35,10 @@ SENSITIVE_HEADERS = {
 
 # Field/param/header names that look like secrets (token, session, key...).
 SENSITIVE_NAME_RE = re.compile(
-    r"(token|secret|pass(?:w|code|phrase)|session|sess_id|sid$|^sid|auth|api[-_]?key|apikey|csrf|xsrf|signature|"
+    # "auth" but not "author"; "session"/"session_id" but not "sessions" or "sessionCount"; "token" but not
+    # "tokenizer": since everything under a sensitive key is masked, a false match erases a whole subtree.
+    r"(token(?!iz)|secret|pass(?:w|code|phrase)|session(?:[-_]?(?:id|token|key|data))?$|sess_id|sid$|^sid|"
+    r"auth(?!or)|api[-_]?key|apikey|csrf|xsrf|signature|"
     r"^sig$|bearer|cookie|credential|private[-_]?key|integrity|device[-_]?id|client[-_]?session)",
     re.I,
 )
@@ -151,13 +154,20 @@ def header_map(headers: list[dict]) -> dict[str, str]:
 # ---------------------------------------------------------------- masking
 
 
-def mask_json(value: Any) -> Any:
-    """Recursively masks values whose keys look like secrets."""
+def _mask_all(value: Any) -> Any:
+    """Every scalar inside a container under a sensitive key becomes ***; keys and nesting stay."""
     if isinstance(value, dict):
-        return {
-            k: (MASK if is_sensitive_name(k) and not isinstance(v, (dict, list)) else mask_json(v))
-            for k, v in value.items()
-        }
+        return {k: _mask_all(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_all(v) for v in value]
+    return value if value is None else MASK
+
+
+def mask_json(value: Any) -> Any:
+    """Recursively masks values whose keys look like secrets, including everything nested under them
+    (`{"tokens": [...]}`, `{"auth": {"value": ...}}`)."""
+    if isinstance(value, dict):
+        return {k: (_mask_all(v) if is_sensitive_name(k) else mask_json(v)) for k, v in value.items()}
     if isinstance(value, list):
         return [mask_json(v) for v in value]
     return value
@@ -175,12 +185,34 @@ def _mask_url(url: str) -> str:
     if not u.query:
         return url
     pairs = parse_qsl(u.query, keep_blank_values=True)
-    if not any(is_sensitive_name(k) for k, _ in pairs):
+    out, changed = [], False
+    for k, v in pairs:
+        if is_sensitive_name(k):
+            out.append((k, MASK)); changed = True
+            continue
+        data = _try_json(v) if v[:1] in "{[" else None   # e.g. GraphQL GET ?variables={"password":…}
+        if isinstance(data, (dict, list)):
+            masked = mask_json(data)
+            if masked != data:
+                v, changed = json.dumps(masked, ensure_ascii=False, separators=(",", ":")), True
+        out.append((k, v))
+    if not changed:
         return url
     from urllib.parse import urlencode
 
-    q = urlencode([(k, MASK if is_sensitive_name(k) else v) for k, v in pairs])
-    return u._replace(query=q).geturl()
+    return u._replace(query=urlencode(out)).geturl()
+
+
+def _is_form(pd: dict) -> bool:
+    return "x-www-form-urlencoded" in (pd.get("mimeType") or "").lower()
+
+
+def _form_pairs(pd: dict) -> list[tuple[str, str]]:
+    """Every name=value of a form body: from `params` and from `text` (either may be empty or missing)."""
+    pairs = [(p.get("name", ""), p.get("value", "")) for p in pd.get("params") or []]
+    if isinstance(pd.get("text"), str) and pd.get("_encoding") != "base64":
+        pairs += parse_qsl(pd["text"], keep_blank_values=True)
+    return pairs
 
 
 def mask_entry(entry: dict) -> dict:
@@ -205,38 +237,63 @@ def mask_entry(entry: dict) -> dict:
         for p in pd.get("params") or []:
             if is_sensitive_name(p.get("name", "")):
                 p["value"] = MASK
-        form = request_form(e)
-        if form and "params" not in pd and any(is_sensitive_name(k) for k in form):
-            from urllib.parse import urlencode
-            pd["text"] = urlencode([(k, MASK if is_sensitive_name(k) else v) for k, v in form.items()])
+        # Forms are normalized whatever `params` holds: the extension writes `params: []` next to the text.
+        if _is_form(pd) and isinstance(pd.get("text"), str) and pd.get("_encoding") != "base64":
+            pairs = parse_qsl(pd["text"], keep_blank_values=True)
+            if any(is_sensitive_name(k) for k, _ in pairs):
+                pd["text"] = urlencode([(k, MASK if is_sensitive_name(k) else v) for k, v in pairs])
     content = e["response"].get("content") or {}
     if content.get("text") is not None:
         text = _content_text(content)
         masked = _mask_text_body(text)
+        if masked is text and content.get("encoding") == "base64":
+            # Text bodies stored as base64 (HTML, JS...) are decoded so `scrub` can see echoed secrets.
+            try:
+                masked = base64.b64decode(content["text"]).decode("utf-8")
+            except Exception:
+                masked = text
         if masked is not text:
             content["text"] = masked
             content.pop("encoding", None)
     return e
 
 
-# Values that are too short would cause false positives ("1", "true", "en") when scrubbing the whole HAR.
+# Guessed candidates (numbers under a sensitive name, plain words) must look like a real token:
+# long and with a digit. Short values would cause false positives ("1", "true", "en") when scrubbing.
 MIN_SECRET_LEN = 8
+# Known secrets (the value of a sensitive header, cookie, query param, form or JSON field) only need this.
+MIN_KNOWN_LEN = 6
+_NOT_SECRETS = {"undefined", "null", "none", "nil", "nan", "true", "false"}
 
 
-def _json_secrets(value: Any, out: set[str]) -> None:
+def _json_secrets(value: Any, out: set[str], inside: bool = False, deep: bool = False) -> None:
+    """Values under sensitive names, including every scalar nested in a sensitive container.
+
+    Strings go into `out` as known secrets; numbers are tagged as guessed (see `_GUESS`)."""
     if isinstance(value, dict):
         for k, v in value.items():
-            if is_sensitive_name(k) and isinstance(v, (str, int)) and not isinstance(v, bool):
-                out.add(str(v))
-            else:
-                _json_secrets(v, out)
+            _json_secrets(v, out, inside or (isinstance(k, str) and is_sensitive_name(k)), deep)
     elif isinstance(value, list):
         for v in value:
-            _json_secrets(v, out)
+            _json_secrets(v, out, inside, deep)
+    elif isinstance(value, str):
+        inner = _nested_json(value) if deep else None
+        if inner is not None:
+            _json_secrets(inner, out, inside, deep)
+        elif inside:
+            out.add(_FIELD + value)
+    elif inside and isinstance(value, (int, float)) and not isinstance(value, bool):
+        out.add(_GUESS + str(value))
+
+
+# Tags on collected values: _GUESS must pass the digit/length heuristic; _FIELD (a field/param named like
+# a secret) is known unless it is plain words. Untagged values (sensitive headers, cookies) are known.
+_GUESS = "\x00guess:"
+_FIELD = "\x00field:"
 
 
 def collect_secrets(entries: list[dict]) -> set[str]:
-    """Every sensitive value seen in headers, cookies, query and JSON fields of any entry.
+    """Every sensitive value seen in headers, cookies, query, forms and JSON fields of any entry.
 
     Second masking layer: the same value often reappears where the name does not give it away
     (e.g. the X-Device-Id inside an ad URL in a response).
@@ -249,49 +306,110 @@ def collect_secrets(entries: list[dict]) -> set[str]:
                 name, val = h.get("name", ""), h.get("value", "")
                 if not is_sensitive_name(name):
                     continue
-                found.add(val)
-                if name.lower() == "cookie":
+                lname = name.lower()
+                if lname == "cookie":
+                    found.add(val)
                     for piece in val.split(";"):
                         found.add(piece.partition("=")[2].strip())
-                elif name.lower() == "set-cookie":
+                elif lname == "set-cookie":
                     # Only the name=value pair; Path/Domain/Expires are attributes, not secrets
                     # (scrubbing ".twitch.tv" would break every URL).
                     for line in val.split("\n"):
                         found.add(line.split(";", 1)[0].partition("=")[2].strip())
-                elif " " in val:  # "Bearer xyz", "OAuth xyz"
-                    found.add(val.split(" ", 1)[1])
+                elif " " in val.strip():  # "Bearer xyz", "OAuth xyz": the token, not the scheme
+                    found.add(val.strip().split(" ", 1)[1].strip())
+                else:
+                    found.add(val)
             for c in part.get("cookies") or []:
                 found.add(c.get("value", ""))
         for k, v in query_params(e):
             if is_sensitive_name(k):
-                found.add(v)
+                found.add(_FIELD + v)
+        pd = e["request"].get("postData") or {}
+        if _is_form(pd):
+            for k, v in _form_pairs(pd):
+                if is_sensitive_name(k):
+                    found.add(_FIELD + v)
         _json_secrets(request_json(e), found)
         _json_secrets(response_json(e), found)
-    return {s for s in found if _looks_secret(s)}
+    return _accept(found)
+
+
+def _accept(found: set[str]) -> set[str]:
+    out = set()
+    for s in found:
+        if s.startswith(_GUESS):
+            s = s[len(_GUESS):]
+            if _looks_secret(s):
+                out.add(s)
+        elif s.startswith(_FIELD):
+            s = s[len(_FIELD):]
+            if _is_known_secret(s, by_field=True):
+                out.add(s)
+        elif _is_known_secret(s):
+            out.add(s)
+    return out
 
 
 _HOST_RE = re.compile(r"^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
+_WORD_PART_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+
+
+def _plain_words(s: str) -> bool:
+    """`Bearer`, `required`, `SESSION_EXPIRED`, `accessToken`, `not logged in`: words, not a token.
+
+    Each part (split on separators and camelCase humps) has ≥ 3 letters and a vowel. Random alphabetic
+    tokens (`AbCdEfGh`, `kxqzvbnmpl`) fail that."""
+    if not re.fullmatch(r"[A-Za-z]+(?:[ _.\-][A-Za-z]+)*", s):
+        return False
+    parts = _WORD_PART_RE.findall(s)
+    return all(len(p) >= 3 and re.search(r"[aeiouyAEIOUY]", p) for p in parts)
+
+
+def _not_a_value(s: str) -> bool:
+    """Shared guards: too short, placeholders, domains, URLs and paths are never secrets."""
+    t = s.strip()
+    return (len(t) < MIN_KNOWN_LEN or t == MASK or t.lower() in _NOT_SECRETS
+            or bool(_HOST_RE.match(t)) or t.startswith(("http://", "https://", "/")))
+
+
+def _is_known_secret(s: str, by_field: bool = False) -> bool:
+    """A value taken from a sensitive header/cookie/field: a secret even when purely alphabetic.
+
+    Field values that are plain words (`tokenType: "Bearer"`, `authStatus: "required"`) are metadata,
+    not credentials: they only count if they also pass the token heuristic."""
+    if _not_a_value(s):
+        return False
+    return not (by_field and _plain_words(s)) or _looks_secret(s)
 
 
 def _looks_secret(s: str) -> bool:
-    """A real token/ID: long, contains a digit, and is not a domain, URL or path.
+    """Heuristic for guessed candidates: long, contains a digit, and is not a domain, URL or path.
 
     Fields like `cookieDomain` or `Authorization: OAuth undefined` would yield "secrets" such as
     `assets.twitch.tv` and `undefined`, which would wipe out half the HAR.
     """
-    if len(s) < MIN_SECRET_LEN or s == MASK:
+    if len(s) < MIN_SECRET_LEN or _not_a_value(s):
         return False
-    if not any(c.isdigit() for c in s):
-        return False
-    if _HOST_RE.match(s) or s.startswith(("http://", "https://", "/")):
-        return False
-    return True
+    return any(c.isdigit() for c in s)
+
+
+def _variants(s: str) -> set[str]:
+    """The secret plus its cheap re-encodings: JSON-escaped, URL-encoded and standalone base64."""
+    out = {s, json.dumps(s, ensure_ascii=False)[1:-1], quote(s, safe=""), quote(s), quote_plus(s)}
+    raw = s.encode()
+    for b in (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()):
+        out.add(b)
+        if len(b.rstrip("=")) >= MIN_KNOWN_LEN:
+            out.add(b.rstrip("="))
+    return out
 
 
 def _secret_re(secrets: set[str]) -> re.Pattern:
     key = frozenset(secrets)
     if _SECRET_RE_CACHE.get("key") != key:
-        alts = "|".join(re.escape(s) for s in sorted(secrets, key=len, reverse=True))
+        every = {v for s in secrets for v in _variants(s)}
+        alts = "|".join(re.escape(s) for s in sorted(every, key=len, reverse=True))
         _SECRET_RE_CACHE.update(key=key, re=re.compile(alts))
     return _SECRET_RE_CACHE["re"]
 
@@ -411,8 +529,7 @@ def _nested_json(text: str) -> Any:
 
 def mask_json_deep(value: Any) -> Any:
     if isinstance(value, dict):
-        return {k: (MASK if is_sensitive_name(k) and not isinstance(v, (dict, list)) else mask_json_deep(v))
-                for k, v in value.items()}
+        return {k: (_mask_all(v) if is_sensitive_name(k) else mask_json_deep(v)) for k, v in value.items()}
     if isinstance(value, list):
         return [mask_json_deep(v) for v in value]
     inner = _nested_json(value)
@@ -422,19 +539,7 @@ def mask_json_deep(value: Any) -> Any:
 
 
 def _json_secrets_deep(value: Any, out: set[str]) -> None:
-    if isinstance(value, dict):
-        for k, v in value.items():
-            if is_sensitive_name(k) and isinstance(v, (str, int)) and not isinstance(v, bool):
-                out.add(str(v))
-            else:
-                _json_secrets_deep(v, out)
-    elif isinstance(value, list):
-        for v in value:
-            _json_secrets_deep(v, out)
-    else:
-        inner = _nested_json(value)
-        if inner is not None:
-            _json_secrets_deep(inner, out)
+    _json_secrets(value, out, deep=True)
 
 
 def load_sockets(har_path: str) -> list[dict]:
@@ -476,22 +581,16 @@ def ws_secrets(sockets: list[dict]) -> set[str]:
     for sock in sockets:
         for k, v in parse_qsl(urlparse(sock.get("url", "")).query, keep_blank_values=True):
             if is_sensitive_name(k):
-                found.add(v)
+                found.add(_FIELD + v)
         for fr in sock.get("frames") or []:
             data = _try_json(fr.get("text"))
             if data is not None:
                 _json_secrets_deep(data, found)
-    return {s for s in found if _looks_secret(s)}
+    return _accept(found)
 
 
 def _scrub_text(text: str, secrets: set[str]) -> str:
-    for s in sorted(secrets, key=len, reverse=True):
-        if s in text:
-            text = text.replace(s, MASK)
-        enc = json.dumps(s, ensure_ascii=False)[1:-1]
-        if enc != s and enc in text:
-            text = text.replace(enc, MASK)
-    return text
+    return _secret_re(secrets).sub(MASK, text) if secrets else text
 
 
 # Text protocols (IRC, STOMP...): `PASS oauth:abc`, `AUTH x`, `passcode:x` lines.

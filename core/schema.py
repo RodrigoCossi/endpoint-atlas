@@ -3,7 +3,8 @@
 `infer` builds the schema of a value; `merge` combines two schemas from the same location:
 - field present in only some samples → dropped from `required` (optional);
 - field seen as null and as another type → `nullable: true`;
-- integer + number → number; truly different types → `oneOf`;
+- integer + number → number; truly different types → `oneOf` with one branch per type (disjoint);
+  a nullable union becomes `anyOf` with `nullable` on each branch (null matches all of them);
 - strings get a `format` (date-time, date, uri, email, uuid, ipv4) when every sample matches.
 
 During inference the schema carries internal keys `x-n` (number of samples) and `x-values`
@@ -84,11 +85,16 @@ def infer(value: Any) -> dict:
 
 
 def _is_null_only(s: dict) -> bool:
-    return bool(s.get("nullable")) and "type" not in s and "oneOf" not in s
+    return bool(s.get("nullable")) and "type" not in s and "oneOf" not in s and "anyOf" not in s
 
 
 def _strip(s: dict) -> dict:
     return {k: v for k, v in s.items() if not k.startswith("x-")}
+
+
+def _type_key(s: dict):
+    t = s.get("type")
+    return "number" if t == "integer" else t
 
 
 def merge(a: dict, b: dict) -> dict:
@@ -136,13 +142,20 @@ def merge(a: dict, b: dict) -> dict:
     elif {ta, tb} == {"integer", "number"}:
         out = {"type": "number"}
     else:
-        variants = (a.get("oneOf") or [a]) + (b.get("oneOf") or [b])
+        # Union: at most one branch per type (integer + number → number), each merged recursively,
+        # so the branches are disjoint (no sample can match two of them).
         uniq: list[dict] = []
-        for v in variants:
-            v = {k: val for k, val in _strip(v).items() if k != "nullable"}
-            if v not in uniq:
+        for v in (a.get("oneOf") or [a]) + (b.get("oneOf") or [b]):
+            v = {k: val for k, val in v.items() if k != "nullable"}
+            for i, u in enumerate(uniq):
+                if _type_key(u) == _type_key(v):
+                    m = merge(u, v)
+                    m.pop("nullable", None)
+                    uniq[i] = m
+                    break
+            else:
                 uniq.append(v)
-        out = {"oneOf": uniq}
+        out = uniq[0] if len(uniq) == 1 else {"oneOf": uniq}
     if nullable:
         out["nullable"] = True
     out["x-n"] = n
@@ -186,7 +199,13 @@ def finalize(schema: dict) -> dict:
     if s.get("type") == "array":
         s["items"] = finalize(s.get("items", {}))
     if "oneOf" in s:
-        s["oneOf"] = [finalize(v) for v in s["oneOf"]]
+        branches = [finalize(v) for v in s.pop("oneOf")]
+        if s.pop("nullable", False):
+            # OpenAPI 3.0 ignores `nullable` without `type`: put it on each branch; null then matches
+            # every branch, so the union must be anyOf.
+            s["anyOf"] = [{**v, "nullable": True} for v in branches]
+        else:
+            s["oneOf"] = branches  # one branch per JSON type: mutually exclusive
     if _is_null_only(s):
         s["description"] = "Always null in the captures (real type unknown)."
     return s

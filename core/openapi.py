@@ -79,7 +79,7 @@ def extract_components(doc: dict) -> dict:
                 visit(v, k, None if root else ctx)
             if "items" in schema:
                 visit(schema["items"], _singular(ctx), parent)
-            for v in schema.get("oneOf", []) + schema.get("allOf", []):
+            for v in schema.get("oneOf", []) + schema.get("anyOf", []) + schema.get("allOf", []):
                 visit(v, ctx, parent)
             if isinstance(schema.get("additionalProperties"), dict):
                 visit(schema["additionalProperties"], _singular(ctx), parent)
@@ -101,17 +101,29 @@ def extract_components(doc: dict) -> dict:
 
         for media, key, ctx in sites():
             visit(media[key], ctx, root=True)
-        dup = {k for k, n in counts.items() if n >= 2}
+        # Sorted, not a set: names are handed out in a fixed order, so output is reproducible.
+        dup = sorted(k for k, n in counts.items() if n >= 2)
         if not dup:
             break
 
+        # Names are reserved as soon as they are assigned (components are only filled in later by
+        # replace()), so two different shapes never share one name.
+        taken = {name: _canon(s) for name, s in components.items()}
         ref_for: dict[str, str] = {}
-        for key in dup:
+        wanted = sorted(dup, key=lambda k: (name_for(k), -counts[k], k))
+        for key in wanted:
             base = name_for(key)
-            name, i = base, 2
-            while name in components and _canon(components[name]) != key:
-                name = f"{base}{i}"
+            cands = [base]
+            parents = sorted({p for _, p in contexts[key] if p})
+            if len(parents) == 1:  # distinct shape, same name: qualify by its parent (book.item → BookItem)
+                cands.append(_pascal(_singular(parents[0])) + base)
+            name = next((c for c in cands if taken.get(c, key) == key), None)
+            i = 2
+            while name is None:
+                if taken.get(f"{base}{i}", key) == key:
+                    name = f"{base}{i}"
                 i += 1
+            taken[name] = key
             ref_for[key] = name
 
         def replace(schema):
@@ -121,7 +133,7 @@ def extract_components(doc: dict) -> dict:
                 schema["properties"][k] = replace(schema["properties"][k])
             if "items" in schema:
                 schema["items"] = replace(schema["items"])
-            for kw in ("oneOf", "allOf"):
+            for kw in ("oneOf", "anyOf", "allOf"):
                 if kw in schema:
                     schema[kw] = [replace(v) for v in schema[kw]]
             if isinstance(schema.get("additionalProperties"), dict):

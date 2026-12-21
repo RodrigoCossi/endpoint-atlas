@@ -55,12 +55,25 @@ function postData(request) {
     let off = 0;
     for (const p of parts) { total.set(p, off); off += p.length; }
     try {
-      return { mimeType, text: utf8.decode(total), params: [] };
+      const text = utf8.decode(total);
+      return { mimeType, text, params: formParams(mimeType, text) };
     } catch {
       return { mimeType, text: bytesToB64(total), _encoding: "base64", params: [] };
     }
   }
-  return { mimeType, text: request.postData || "", params: [] };
+  const text = request.postData || "";
+  return { mimeType, text, params: formParams(mimeType, text) };
+}
+
+function formParams(mimeType, text) {
+  // HAR `params` for urlencoded forms, so readers that trust `params` see the fields too
+  // (apirev masks from both `params` and `text`).
+  if (!/x-www-form-urlencoded/i.test(mimeType) || !text) return [];
+  try {
+    return [...new URLSearchParams(text)].map(([name, value]) => ({ name, value }));
+  } catch {
+    return [];
+  }
 }
 
 export class HarBuilder {

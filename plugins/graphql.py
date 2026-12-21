@@ -23,6 +23,7 @@ from core.har import (
     MASK,
     header_map,
     is_sensitive_name,
+    mask_json,
     query_params,
     request_json,
     response_json,
@@ -38,6 +39,7 @@ from .gql_lang import (
     Var,
     _Enum,
     parse,
+    tokenize_spans,
 )
 
 NO_QUERY_TEXT = "no query text"
@@ -69,20 +71,148 @@ def _payloads(entry: dict) -> list[dict]:
     return []
 
 
-def _is_gql_payload(p: dict) -> bool:
-    if "query" in p and isinstance(p["query"], str):
-        return True
-    if "operationName" in p:
-        return True
+def _parses(text: Any) -> bool:
+    """True when `text` is a GraphQL document with at least one operation."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    try:
+        return bool(parse(text).operations)
+    except (GraphQLSyntaxError, RecursionError, IndexError):
+        return False
+
+
+def _is_persisted(p: dict, json_body: bool) -> bool:
     ext = p.get("extensions")
-    return isinstance(ext, dict) and "persistedQuery" in ext
+    pq = ext.get("persistedQuery") if isinstance(ext, dict) else None
+    if isinstance(pq, dict) and isinstance(pq.get("sha256Hash"), str):
+        return True
+    if isinstance(p.get("operationName"), str) and p["operationName"]:
+        if json_body:
+            return "variables" in p or "extensions" in p
+        # GET: the encoded variables/extensions must at least decode to JSON objects.
+        return isinstance(p.get("variables"), dict) or isinstance(ext, dict)
+    return False
+
+
+def _is_gql_payload(p: dict, json_body: bool = True) -> bool:
+    """Proof of GraphQL: a parseable document or a known persisted-query shape (R04).
+
+    A string-valued `query` or a lone `operationName` is not enough: REST APIs use both.
+    """
+    return _parses(p.get("query")) or _is_persisted(p, json_body)
+
+
+_GQL_PATH_RE = re.compile(r"graphql|gql", re.I)
+_GQL_SEGMENT_RE = re.compile(r"(^|/)(graphql|gql)(/|$)", re.I)
+
+
+def _gql_envelope(entry: dict) -> bool:
+    resp = response_json(entry)
+    items = resp if isinstance(resp, list) and resp else [resp]
+    return all(isinstance(r, dict) and r and set(r) <= {"data", "errors", "extensions"}
+               and ("data" in r or "errors" in r) for r in items)
 
 
 def is_graphql(entry: dict) -> bool:
-    u = url_parts(entry)
-    if "graphql" in (u.netloc + u.path).lower():
+    """Classifies conservatively; a false positive costs a REST endpoint and an introspection request.
+
+    GraphQL when: the payload is a parseable document or a persisted-query shape; or the path has a
+    `graphql`/`gql` hint and the response is a GraphQL envelope (`data`/`errors`); or a path segment
+    is exactly `graphql`/`gql` (e.g. `/graphql`, `/api/gql`) — a dedicated endpoint.
+    """
+    json_body = isinstance(request_json(entry), (dict, list))
+    if any(_is_gql_payload(p, json_body) for p in _payloads(entry)):
         return True
-    return any(_is_gql_payload(p) for p in _payloads(entry))
+    path = url_parts(entry).path
+    if _GQL_PATH_RE.search(path) and _gql_envelope(entry):
+        return True
+    return bool(_GQL_SEGMENT_RE.search(path))
+
+
+# ---------------------------------------------------------------- redaction (R01)
+
+
+def _mask_tokens(src: str) -> str:
+    """Replaces literals given to sensitive argument/field names with `"***"`, keeping everything else.
+
+    Handles `password: "x"`, input objects `{token: "x"}`, lists `tokens: ["a", "b"]`, block strings
+    and variable defaults `$apiKey: String = "x"`. Anything nested under a sensitive name is masked.
+    """
+    spans = list(tokenize_spans(src))
+    out, last = [], 0
+    stack: list[bool] = []  # per open ( [ {: is everything inside sensitive?
+    pending: bool | None = None  # sensitivity of the name just before `:` / `=`
+    prev_names: list[str] = []
+    var_name: str | None = None  # last `$name` in a variable definition
+    for idx, (kind, text, start, end) in enumerate(spans):
+        inside = any(stack)
+        if kind == "punct" and text in "([{":
+            stack.append(bool(pending) or inside)
+            pending = None
+            continue
+        if kind == "punct" and text in ")]}":
+            if stack:
+                stack.pop()
+            pending = None
+            continue
+        if kind == "punct" and text == ":":
+            name = prev_names[-1] if prev_names else ""
+            pending = is_sensitive_name(name)
+            continue
+        if kind == "punct" and text == "$":
+            nxt = spans[idx + 1] if idx + 1 < len(spans) else None
+            if nxt and nxt[0] == "name" and idx + 2 < len(spans) and spans[idx + 2][1] == ":":
+                var_name = nxt[1]
+            continue
+        if kind == "punct" and text == "=":
+            pending = bool(var_name and is_sensitive_name(var_name))
+            continue
+        if kind == "name":
+            prev_names.append(text)
+            pending = None  # an alias target, a variable's type or an enum value: nothing to mask
+            continue
+        if kind in ("string", "block", "number") and (pending or inside):
+            out.append(src[last:start])
+            out.append('"' + MASK + '"')
+            last = end
+        if not inside:
+            pending = None
+    out.append(src[last:])
+    return "".join(out)
+
+
+_LITERAL_RE = re.compile(
+    r'(?P<key>\$?[_A-Za-z][_0-9A-Za-z]*)(?P<sep>\s*(?::\s*[_A-Za-z!\[\]]*\s*=|:)\s*)'
+    r'(?P<val>"""(?:\\"""|[^"]|"(?!""))*"""|"(?:\\.|[^"\\\n])*"|-?\d[\d.eE+-]*)'
+)
+
+
+def _mask_regex(src: str) -> str:
+    def repl(m):
+        if is_sensitive_name(m.group("key").lstrip("$")):
+            return m.group("key") + m.group("sep") + '"' + MASK + '"'
+        return m.group(0)
+    return _LITERAL_RE.sub(repl, src)
+
+
+def mask_query_literals(query: Any) -> Any:
+    """Masks credentials written inline in GraphQL text (tokenizer; regex fallback if it fails)."""
+    if not isinstance(query, str) or not query:
+        return query
+    try:
+        return _mask_tokens(query)
+    except GraphQLSyntaxError:
+        return _mask_regex(query)
+
+
+def _mask_vars(v: Any) -> Any:
+    if isinstance(v, str):
+        try:
+            decoded = json.loads(v)
+        except ValueError:
+            return v
+        return json.dumps(mask_json(decoded), ensure_ascii=False) if isinstance(decoded, (dict, list)) else v
+    return mask_json(v)
 
 
 # ---------------------------------------------------------------- captured operations
@@ -112,9 +242,10 @@ def extract_ops(entry: dict) -> list[CapturedOp]:
         ops.append(CapturedOp(
             endpoint=endpoint,
             name=p.get("operationName"),
-            query=p.get("query") if isinstance(p.get("query"), str) and p.get("query").strip() else None,
+            query=mask_query_literals(p.get("query"))
+            if isinstance(p.get("query"), str) and p.get("query").strip() else None,
             sha256=pq.get("sha256Hash"),
-            variables=p.get("variables"),
+            variables=_mask_vars(p.get("variables")),
             response=r,
             status=entry["response"].get("status", 0),
         ))
@@ -243,6 +374,32 @@ class SchemaBuilder:
                     # No data: document the fields on the condition type.
                     self._walk(sub, [], cond, fragments, var_defs)
 
+    def _merge_object_type(self, fi: FieldInfo, fname: str, child: str, is_list: bool) -> None:
+        """Records that field `fname` returned object type `child` (a concrete type or a union).
+
+        Shared by query-based and response-only inference: a field seen with different concrete
+        types across captures becomes `<Field>Union`; list shape is kept.
+        """
+        list_wrap = is_list or bool(fi.type and fi.type.startswith("["))
+        old = fi.type.strip("[]") if fi.type else None
+        if old in (None, "Unknown", child):
+            fi.type = f"[{child}]" if list_wrap else child
+        elif old in BUILTIN_SCALARS:
+            return  # seen as a scalar before: an object type here is ambiguous, keep the scalar
+        elif old in self.unions:
+            if child in self.unions:
+                self.unions[old].update(self.unions[child])
+            else:
+                self.unions[old].add(child)
+        elif child in self.unions:
+            self.unions[child].add(old)
+            fi.type = f"[{child}]" if list_wrap else child
+        else:
+            # Two different object types on the same field, in different captures → union.
+            u = f"{_pascal(fname)}Union"
+            self.unions[u].update({old, child})
+            fi.type = f"[{u}]" if list_wrap else u
+
     def _field(self, sel: Field, items, type_name, fields, fragments, var_defs):
         fi = fields.setdefault(sel.name, FieldInfo())
         fi.sources.add("query")
@@ -273,23 +430,7 @@ class SchemaBuilder:
             child = fi.type.strip("[]")
         else:
             child = default
-        list_wrap = is_list or bool(fi.type and fi.type.startswith("["))
-        old = fi.type.strip("[]") if fi.type else None
-        if old in (None, "Unknown", child):
-            fi.type = f"[{child}]" if list_wrap else child
-        elif old in self.unions:
-            if child in self.unions:
-                self.unions[old].update(self.unions[child])
-            else:
-                self.unions[old].add(child)
-        elif child in self.unions:
-            self.unions[child].add(old)
-            fi.type = f"[{child}]" if list_wrap else child
-        else:
-            # Two different object types on the same field, in different captures → union.
-            u = f"{_pascal(sel.name)}Union"
-            self.unions[u].update({old, child})
-            fi.type = f"[{u}]" if list_wrap else u
+        self._merge_object_type(fi, sel.name, child, is_list)
 
         groups: dict[str, list] = defaultdict(list)
         for o in objs:
@@ -339,8 +480,7 @@ class SchemaBuilder:
                     child = fi.type.strip("[]")
                 else:
                     child = _pascal(_singular(key) if is_list else key)
-                if not fi.type or "Unknown" in fi.type:
-                    fi.type = f"[{child}]" if is_list else child
+                self._merge_object_type(fi, key, child, is_list)
                 for o in objs:
                     tname = o.get("__typename") or child
                     if tname not in self.unions:

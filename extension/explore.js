@@ -25,16 +25,61 @@ async function evalIsolated(tabId, expression) {
   return r.result.value;
 }
 
-// Element center, after scrolling to it. If the page recreated the element, find it again by the
-// same tag, text and link (Wikipedia swaps the search field on click, for example).
-const LOCATE_JS = `async ({ id, tag, text, href }) => {
-  const label = e => (e.getAttribute('aria-label') || e.innerText || e.value || e.title ||
-                      e.getAttribute('placeholder') || e.getAttribute('alt') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
-  let e = document.querySelector('[data-apirev-id="' + id + '"]');
-  if (!e) e = [...document.querySelectorAll(tag)].find(c => (tag !== 'a' || c.href === href) && label(c) === text);
+// Element center, after scrolling to it, re-verified right before acting: the element must still have the
+// tag, text, link, effective type and form it had in the snapshot Claude chose from; otherwise the action is
+// aborted ({changed: [...]}). If the page recreated the element, find it again by that same identity
+// (Wikipedia swaps the search field on click, for example). `info` is a copy of _ELEMENT_INFO_JS in
+// capture/llm_explorer.py; keep them identical (tests/test_review_explorer.py checks the round trip).
+const LOCATE_JS = `async (target) => {
+  const SEARCHY = /search|busca|pesquis|query|procur/i;
+  const attr = (e, k) => e.getAttribute(k) || '';
+  const isField = e => { const t = e.tagName.toLowerCase();
+    return (t === 'input' && !/^(submit|button|reset|image)$/i.test(e.type)) || t === 'textarea' ||
+           t === 'select' || e.isContentEditable; };
+  const label = e => {
+    let s;
+    if (isField(e)) {
+      const lab = e.labels && e.labels[0] ? e.labels[0].innerText : '';
+      s = attr(e, 'aria-label') || attr(e, 'placeholder') || lab || e.title || attr(e, 'name');
+    } else {
+      s = attr(e, 'aria-label') || e.innerText || (e.tagName === 'INPUT' ? e.value : '') || e.title ||
+          attr(e, 'placeholder') || attr(e, 'alt');
+    }
+    return (s || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+  };
+  // getAttribute, not form.action/form.id: an <input name="action"> shadows those properties.
+  const isSearchForm = (f, e) => {
+    if (attr(f, 'role') === 'search' || f.closest('[role=search]') || e.closest('[role=search]')) return true;
+    if (attr(f, 'method').toLowerCase() === 'post') return false;
+    const sig = attr(f, 'action') + ' ' + attr(f, 'id') + ' ' + attr(f, 'name') + ' ' + attr(f, 'class');
+    if (/search|busca|pesquis|procur/i.test(sig)) return true;
+    const fields = [...f.elements].filter(c => /^(INPUT|TEXTAREA|SELECT)$/.test(c.tagName) &&
+                                               !/^(hidden|submit|button|reset|image)$/i.test(c.type));
+    if (fields.some(c => c.tagName === 'TEXTAREA' || /^(password|email|tel|file)$/i.test(c.type))) return false;
+    const text = fields.filter(c => c.tagName === 'INPUT' && !/^(checkbox|radio)$/i.test(c.type));
+    return text.length === 1 && (text[0].type === 'search' || attr(text[0], 'role') === 'searchbox' ||
+           SEARCHY.test(attr(text[0], 'name') + ' ' + attr(text[0], 'placeholder') + ' ' + attr(text[0], 'aria-label')));
+  };
+  const info = e => {
+    const tag = e.tagName.toLowerCase();
+    const f = e.form || e.closest('form');
+    return { tag, text: label(e), href: tag === 'a' ? e.href : '',
+             type: (tag === 'button' || tag === 'input') ? String(e.type || '').toLowerCase() : attr(e, 'type'),
+             inForm: !!f, formSearch: f ? isSearchForm(f, e) : null };
+  };
+  const KEYS = ['tag', 'text', 'href', 'type', 'inForm', 'formSearch'];
+  const diff = (e) => KEYS.filter(k => k in target && target[k] !== undefined && info(e)[k] !== target[k]);
+  let e = document.querySelector('[data-apirev-id="' + target.id + '"]');
+  if (e) {
+    const d = diff(e);
+    if (d.length) return { changed: d };
+  } else {
+    e = [...document.querySelectorAll(target.tag)].find(c => diff(c).length === 0);
+  }
   if (!e) return null;
   e.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   await new Promise(r => setTimeout(r, 300));
+  if (diff(e).length) return { changed: diff(e) };
   const r = e.getBoundingClientRect();
   if (r.width < 1 || r.height < 1) return null;
   return { x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 18) };
@@ -108,8 +153,11 @@ async function execute(tabId, a, domain, builder) {
     await waitQuiet(builder);
     return "back";
   }
-  const pos = await evalIsolated(tabId, `(${LOCATE_JS})(${JSON.stringify({ id: t.id, tag: t.tag, text: t.text, href: t.href })})`);
+  const ident = { id: t.id, tag: t.tag, text: t.text, href: t.href, type: t.type, inForm: t.inForm,
+                  formSearch: t.formSearch };
+  const pos = await evalIsolated(tabId, `(${LOCATE_JS})(${JSON.stringify(ident)})`);
   if (!pos) return `${a.action} failed (the element disappeared from the page)`;
+  if (pos.changed) return `${a.action} aborted (the element changed since it was observed: ${pos.changed.join(", ")})`;
   if (a.action === "hover") {
     await moveTo(tabId, pos.x, pos.y);
     await jitter(1500, 2500);
