@@ -16,7 +16,8 @@ import shutil
 import tempfile
 
 MODEL = "claude-sonnet-5-5"
-TOKEN_FILE = os.path.expanduser("~/.config/apirev/claude-oauth-token")
+TOKEN_FILE = os.path.expanduser("~/.config/endpoint-atlas/claude-oauth-token")
+LEGACY_TOKEN_FILE = os.path.expanduser("~/.config/apirev/claude-oauth-token")  # read-only compatibility
 
 
 def pick_backend(requested: str = "auto") -> str:
@@ -30,9 +31,12 @@ def oauth_token() -> str | None:
     tok = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
     if tok:
         return tok.strip()
-    if os.path.exists(TOKEN_FILE):
-        with open(TOKEN_FILE, encoding="utf-8") as f:
-            return f.read().strip() or None
+    for path in (TOKEN_FILE, LEGACY_TOKEN_FILE):
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                token = f.read().strip()
+            if token:
+                return token
     return None
 
 
@@ -70,7 +74,7 @@ def call_claude_code(system: str, user: str, schema: dict, *, effort: str = "med
         )
     env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
     env["CLAUDE_CODE_OAUTH_TOKEN"] = token
-    workdir = tempfile.mkdtemp(prefix="apirev-llm-")
+    workdir = tempfile.mkdtemp(prefix="endpoint-atlas-llm-")
     options = ClaudeAgentOptions(
         model=model,
         system_prompt=system,

@@ -1,5 +1,5 @@
 // "Explore with Claude": the extension observes and acts on the user's tab; Claude decides, through
-// `apirev serve` (POST /explore/step), which applies apirev's safety rules
+// `endpoint-atlas serve` (POST /explore/step), which applies Endpoint Atlas's safety rules
 // (capture/llm_explorer.ExploreState) before returning the action. Here we only execute what came back validated.
 //
 // Observation: the snapshot script comes from the server (single source, the same as --explore) and runs in an
@@ -16,7 +16,7 @@ function cdp(tabId, method, params = {}) {
 async function evalIsolated(tabId, expression) {
   const { frameTree } = await cdp(tabId, "Page.getFrameTree");
   const { executionContextId } = await cdp(tabId, "Page.createIsolatedWorld",
-                                           { frameId: frameTree.frame.id, worldName: "apirev" });
+                                           { frameId: frameTree.frame.id, worldName: "endpoint-atlas" });
   const r = await cdp(tabId, "Runtime.evaluate", { expression, contextId: executionContextId,
                                                    returnByValue: true, awaitPromise: true });
   if (r.exceptionDetails) {
@@ -69,7 +69,7 @@ const LOCATE_JS = `async (target) => {
   };
   const KEYS = ['tag', 'text', 'href', 'type', 'inForm', 'formSearch'];
   const diff = (e) => KEYS.filter(k => k in target && target[k] !== undefined && info(e)[k] !== target[k]);
-  let e = document.querySelector('[data-apirev-id="' + target.id + '"]');
+  let e = document.querySelector('[data-endpoint-atlas-id="' + target.id + '"]');
   if (e) {
     const d = diff(e);
     if (d.length) return { changed: d };

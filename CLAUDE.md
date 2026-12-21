@@ -1,7 +1,7 @@
-# apirev — API reverse engineering → OpenAPI / GraphQL SDL
+# Endpoint Atlas — AI-Powered API Reverse Engineering and Security Reconnaissance Toolkit
 
 Study project (created 2026-12-20 from a spec pasted by the user, in Portuguese).
-GitHub: RodrigoCossi/apirev, **private — never make it public**. Commits with the identity from
+GitHub: Endpoint Atlas (repository remote), **private — never make it public**. Commits with the identity from
 `facts/user-git-identity.md`.
 
 - Project venv: `.venv` (Python 3.14). Playwright Chromium in `~/.cache/ms-playwright/chromium-1260`.
@@ -24,23 +24,23 @@ GitHub: RodrigoCossi/apirev, **private — never make it public**. Commits with 
 - Explorer clicks links (SPAs only call the API on internal navigation) and declines consent
   banners; `run` filters by the site's domain (`--all-hosts` turns it off).
 - `--llm` without an API key: `claude-code` backend (Claude Agent SDK, `tools=[]`, `setting_sources=[]`) with the
-  token from `claude setup-token` in `~/.config/apirev/claude-oauth-token` (600, created 2026-12-21, valid
+  token from `claude setup-token` in `~/.config/endpoint-atlas/claude-oauth-token` (600, created 2026-12-21, valid
   1 year). Tested for real on Wikipedia and Twitch (20 GraphQL operations described, 0 leaks).
 - Quality review (2026-12-21): formats/enum/ID-keyed maps/real examples (core/schema.py,
   `finalize` mandatory before writing), discriminators (`action=`), securitySchemes, form
   bodies, multiple HARs, GraphQL inferred from responses (Twitch: 5→45 types), LLM `path_template`
   (only applied if it matches the seen paths), `report.html`, `robots.txt` respected, `hover_links`,
-  `bin/apirev`, integration test with a local site (`tests/fixtures/demo_site.py`). 83 tests.
+  `bin/endpoint-atlas`, integration test with a local site (`tests/fixtures/demo_site.py`). 83 tests.
 - "keep fixing" (2026-12-21): `core/openapi.py` (repeated objects → components + $ref, named after the common
-  parent); `apirev login` + `--state` (`capture/session.py`, state in `~/.config/apirev/state/`, 600);
+  parent); `endpoint-atlas login` + `--state` (`capture/session.py`, state in `~/.config/endpoint-atlas/state/`, 600);
   WebSocket → AsyncAPI 2.6 (`plugins/websocket.py`, frames in `<har>.ws.json`; Twitch only opens IRC chat);
   gRPC-web → .proto (`plugins/grpcweb.py`, `json_only = False` in dispatch). Pitfall: Playwright's HAR
   decodes binary request bodies as UTF-8 (bytes ≥ 0x80 become \ufffd); hence
   `<har>.bodies.json` stores the real bytes. AsyncAPI validated against the official 2.6.0 JSON Schema (outside
   the tests); `.proto` compiled with `grpc_tools.protoc` in the test. 93 tests.
 - Extension `extension/` (2026-12-21): MV3, `chrome.debugger` + CDP Network (no Runtime/Page), HAR with
-  `_webSocketMessages` and `postData._encoding: base64`; `apirev serve` (`serve.py`, 127.0.0.1:8765, POST only
-  without Origin or with `chrome-extension://`, Host checked, HAR saved in `~/.cache/apirev/captures` 600,
+  `_webSocketMessages` and `postData._encoding: base64`; `endpoint-atlas serve` (`serve.py`, 127.0.0.1:8765, POST only
+  without Origin or with `chrome-extension://`, Host checked, HAR saved in `~/.cache/endpoint-atlas/captures` 600,
   output in `out/<host>-<date>/`). Tested for real on Twitch (record → Analyze → report). Bug found
   and fixed: `scrub` replaced secrets in the serialized JSON and broke escapes (`\u0026<secret>`); now it
   walks the structure. 96 tests (`tests/test_extension.py` loads the extension in headless Chromium).
@@ -75,3 +75,5 @@ GitHub: RodrigoCossi/apirev, **private — never make it public**. Commits with 
   `session` matched `sessions`), so it was tightened. Explorer search now needs a real search field
   (checked: Twitch and Wikipedia still OK). `test_llm_explorer_safety_and_actions` flaked once in ~9 full
   runs (timing). 184 tests.
+
+- Branding: use Endpoint Atlas in display text, `endpoint-atlas` for the CLI and technical slugs, and `endpointAtlas` for the extension's JavaScript hooks. Older saved session and OAuth files are read as a compatibility fallback; new files use the new directory. Historical review links and screenshots are retained as evidence.

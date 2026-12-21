@@ -1,6 +1,6 @@
 """HAR reading, JSON filtering and secret masking.
 
-The rest of apirev reads traffic through here. Nothing that goes through `mask_entry` leaves this module
+The rest of Endpoint Atlas reads traffic through here. Nothing that goes through `mask_entry` leaves this module
 with a cookie or token in clear text.
 """
 from __future__ import annotations
@@ -551,7 +551,7 @@ def load_sockets(har_path: str) -> list[dict]:
 
 
 def sockets_from_entries(entries: list[dict]) -> list[dict]:
-    """WebSocket in Chrome's format (DevTools "Save all as HAR" and the apirev recorder extension):
+    """WebSocket in Chrome's format (DevTools "Save all as HAR" and the Endpoint Atlas recorder extension):
     an entry with `_webSocketMessages: [{type: send|receive, time, opcode, data}]`.
 
     The frames are removed from the entry and become connections in the same format as <har>.ws.json.

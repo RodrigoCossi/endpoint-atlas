@@ -1,10 +1,10 @@
-"""apirev — reverse-engineer website APIs → OpenAPI 3 / GraphQL SDL.
+"""Endpoint Atlas — reverse-engineer website APIs → OpenAPI 3 / GraphQL SDL.
 
-    apirev capture <url> [--profile script.yaml] [--out site.har] [--headed] [--var k=v]
-    apirev analyze <har> [--out out/] [--no-introspect] [--llm]
-    apirev run <url>     (capture + analyze)
-    apirev login <url> [--state name]   (log in by hand once; capture/run --state reuse it)
-    apirev serve [--port 8765]          (receives recordings from the apirev recorder extension)
+    endpoint-atlas capture <url> [--profile script.yaml] [--out site.har] [--headed] [--var k=v]
+    endpoint-atlas analyze <har> [--out out/] [--no-introspect] [--llm]
+    endpoint-atlas run <url>     (capture + analyze)
+    endpoint-atlas login <url> [--state name]   (log in by hand once; capture/run --state reuse it)
+    endpoint-atlas serve [--port 8765]          (receives recordings from the Endpoint Atlas recorder extension)
 """
 from __future__ import annotations
 
@@ -154,7 +154,7 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="apirev", description=__doc__,
+    ap = argparse.ArgumentParser(prog="endpoint-atlas", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -166,7 +166,7 @@ def main(argv=None):
         p.add_argument("--var", action="append", help="profile variable, e.g. --var query=climate")
         p.add_argument("--ignore-robots", action="store_true",
                        help="ignore the site's robots.txt (default: obey it)")
-        p.add_argument("--state", help="session saved by 'apirev login' (name or .json path)")
+        p.add_argument("--state", help="session saved by 'endpoint-atlas login' (name or .json path)")
         p.add_argument("--explore", type=int, default=0, metavar="N",
                        help="let Claude explore the site on its own for up to N actions, looking for new endpoints")
         p.add_argument("--goal", help="exploration focus, e.g. 'search and product pages'")

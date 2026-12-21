@@ -1,4 +1,4 @@
-"""`apirev serve`: local service that receives recordings from the extension and returns the report.
+"""`endpoint-atlas serve`: local service that receives recordings from the extension and returns the report.
 
     POST /analyze?site=<url>&llm=0|1   body = HAR  → {"job": id}
     GET  /jobs/<id>                    progress page (turns into the report when done)
@@ -15,7 +15,7 @@ the same code as `--explore` — the extension only performs actions that passed
 Security: listens on 127.0.0.1 only. POST only without Origin (local program) or with an extension
 Origin (chrome-extension://); a site open in the browser cannot send work here. The Host
 must be 127.0.0.1/localhost (against DNS rebinding). The received HAR contains cookies: it is written to
-~/.cache/apirev/captures with mode 600 and never inside the repository.
+~/.cache/endpoint-atlas/captures with mode 600 and never inside the repository.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 8765
-CAPTURES = os.path.expanduser("~/.cache/apirev/captures")
+CAPTURES = os.path.expanduser("~/.cache/endpoint-atlas/captures")
 OUT_ROOT = os.path.join(HERE, "out")
 MAX_BODY = 500 * 1024 * 1024
 
@@ -65,7 +65,7 @@ def run_job(job: dict, har_bytes: bytes):
 
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-{refresh}<title>apirev · {title}</title>
+{refresh}<title>Endpoint Atlas · {title}</title>
 <style>
  body {{ margin:0; background:#0f172a; color:#e2e8f0; font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }}
  main {{ max-width:860px; margin:48px auto; padding:0 24px; }}
@@ -83,7 +83,7 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "apirev-serve"
+    server_version = "endpoint-atlas-serve"
 
     def log_message(self, *a):
         pass
@@ -128,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, "host not allowed")
         path = urlparse(self.path).path
         if path == "/status":
-            return self._json(200, {"ok": True, "app": "apirev", "jobs": len(JOBS)})
+            return self._json(200, {"ok": True, "app": "endpoint-atlas", "jobs": len(JOBS)})
         if path.startswith("/jobs/"):
             jid = path[len("/jobs/"):]
             as_json = jid.endswith(".json")
@@ -172,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
             items = "".join(
                 f'<li><a href="/jobs/{jid}">{html.escape(j["site_host"])}</a> — {j["state"]}</li>'
                 for jid, j in sorted(JOBS.items(), key=lambda kv: -kv[1]["created"]))
-            return self._send(200, f"<h1>apirev serve</h1><ul>{items or '<li>no analyses yet</li>'}</ul>",
+            return self._send(200, f"<h1>Endpoint Atlas serve</h1><ul>{items or '<li>no analyses yet</li>'}</ul>",
                               "text/html; charset=utf-8")
         return self._send(404, "not found")
 
@@ -262,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._allowed_host():
             return self._send(403, "host not allowed")
         if not self._origin_ok():
-            return self._send(403, "origin not allowed: only the apirev recorder extension or local programs")
+            return self._send(403, "origin not allowed: only the Endpoint Atlas recorder extension or local programs")
         url = urlparse(self.path)
         if url.path in ("/explore/start", "/explore/step"):
             try:
@@ -300,7 +300,7 @@ EXPLORE_DECIDE = None
 
 def serve(port: int = PORT, log=print):
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    log(f"apirev serve on http://127.0.0.1:{port} — waiting for recordings from the extension (Ctrl+C to quit)")
+    log(f"Endpoint Atlas serve on http://127.0.0.1:{port} — waiting for recordings from the extension (Ctrl+C to quit)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

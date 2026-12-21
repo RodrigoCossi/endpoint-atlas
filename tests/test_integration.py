@@ -81,7 +81,7 @@ def test_capture_and_analyze_local_site(tmp_path):
 
 
 def test_logged_in_capture_reuses_saved_session(tmp_path):
-    """'apirev login' saves cookies; capture --state sends them; output has neither the cookie nor the account e-mail."""
+    """'endpoint-atlas login' saves cookies; capture --state sends them; output has neither the cookie nor the account e-mail."""
     from capture.session import load_state, write_state
 
     url, srv = serve()

@@ -103,7 +103,7 @@ def review_via_claude_code(summaries: dict, model: str = MODEL, query_fn=None) -
     """Same review, through the Claude Code subscription (Claude Agent SDK), without a paid API key.
 
     Credential: long-lived token from `claude setup-token` (CLAUDE_CODE_OAUTH_TOKEN or
-    ~/.config/apirev/claude-oauth-token); it doesn't reuse the interactive session's login, because a
+    ~/.config/endpoint-atlas/claude-oauth-token); it doesn't reuse the interactive session's login, because a
     refresh done from here could log the user out of Claude Code itself. No tools: the text
     comes from third-party sites and may contain instructions; the worst case is a bad description.
     """

@@ -17,7 +17,7 @@ Generalizes nyt_capture.py. The profile is a list of steps (YAML), for example:
 
 Without a profile, uses DEFAULT_STEPS: home, banners, scrolling and up to 3 same-host links.
 If the main page is blocked by anti-bot (403/429 or a captcha page), it warns and stops:
-apirev does not try to bypass protections.
+Endpoint Atlas does not try to bypass protections.
 """
 from __future__ import annotations
 
@@ -264,8 +264,8 @@ class Explorer:
                 const a = [...document.querySelectorAll('a[href]')]
                     .find(e => norm(e.href) === url && e.offsetParent !== null);
                 if (!a) return false;
-                document.querySelectorAll('[data-apirev-target]').forEach(e => e.removeAttribute('data-apirev-target'));
-                a.setAttribute('data-apirev-target', '1');
+                document.querySelectorAll('[data-endpoint-atlas-target]').forEach(e => e.removeAttribute('data-endpoint-atlas-target'));
+                a.setAttribute('data-endpoint-atlas-target', '1');
                 return true;
             }""",
             url,
@@ -273,7 +273,7 @@ class Explorer:
         if not marked:
             return False
         try:
-            self.page.locator("[data-apirev-target]").first.click(timeout=4000)
+            self.page.locator("[data-endpoint-atlas-target]").first.click(timeout=4000)
         except Exception:
             return False
         self.log(f"→ click: {url}")
@@ -409,7 +409,7 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
             record_har_content="embed",
             viewport={"width": 1366, "height": 900},
             locale=profile.get("locale", "en-US"),
-            storage_state=state,  # path of the login saved by 'apirev login' (or None)
+            storage_state=state,  # path of the login saved by 'endpoint-atlas login' (or None)
         )
         page = context.new_page()
         sockets = SocketRecorder()

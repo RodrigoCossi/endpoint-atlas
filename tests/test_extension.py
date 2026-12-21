@@ -1,5 +1,5 @@
-"""The real apirev recorder extension, loaded into Chromium, recording the demo site;
-and `apirev serve` receiving its HAR."""
+"""The real Endpoint Atlas recorder extension, loaded into Chromium, recording the demo site;
+and `endpoint-atlas serve` receiving its HAR."""
 import json
 import os
 import threading
@@ -32,14 +32,14 @@ def record_with_extension(tmp_path, url):
             page.goto(url + "/")
             tab_id = sw.evaluate(f"""async () => (await chrome.tabs.query({{}}))
                                      .find(t => (t.url || '').startsWith({json.dumps(url)})).id""")
-            st = sw.evaluate(f"apirev.start({tab_id}, {{reload: true}})")
+            st = sw.evaluate(f"endpointAtlas.start({tab_id}, {{reload: true}})")
             assert st["state"] == "recording"
             page.wait_for_timeout(2500)          # reload: REST, GraphQL, gRPC-web, WebSocket
             page.goto(url + "/story/202")
             page.wait_for_timeout(2500)
-            st = sw.evaluate("apirev.stop()")
+            st = sw.evaluate("endpointAtlas.stop()")
             assert st["state"] == "stopped" and st["requests"] > 5 and st["frames"] >= 4, st
-            har_text = sw.evaluate("apirev.harText()")
+            har_text = sw.evaluate("endpointAtlas.harText()")
         finally:
             ctx.close()
     har = tmp_path / "ext.har"
@@ -56,7 +56,7 @@ def test_extension_records_everything(tmp_path):
 
     raw = json.loads(har.read_text())
     entries = raw["log"]["entries"]
-    assert raw["log"]["creator"]["name"] == "apirev recorder"
+    assert raw["log"]["creator"]["name"] == "Endpoint Atlas recorder"
     ws = [e for e in entries if e.get("_resourceType") == "websocket"]
     assert ws and any(m["type"] == "send" for m in ws[0]["_webSocketMessages"])
     grpc = next(e for e in entries if "/grpc/" in e["request"]["url"])
@@ -79,7 +79,7 @@ def test_extension_records_everything(tmp_path):
             assert secret not in open(w, errors="replace").read(), (secret, w)
 
 
-# ---------------------------------------------------------------- apirev serve
+# ---------------------------------------------------------------- Endpoint Atlas serve
 
 
 @pytest.fixture
@@ -143,7 +143,7 @@ def test_extension_explore_button(tmp_path, monkeypatch):
 
     with socket.socket() as s:
         if s.connect_ex(("127.0.0.1", serve.PORT)) == 0:
-            pytest.skip("port 8765 in use (apirev serve running?)")
+            pytest.skip("port 8765 in use (Endpoint Atlas serve running?)")
 
     prompts = []
 
@@ -180,18 +180,18 @@ def test_extension_explore_button(tmp_path, monkeypatch):
                 page.goto(url + "/")
                 tab = sw.evaluate(f"""async () => (await chrome.tabs.query({{}}))
                                       .find(t => (t.url || '').startsWith({json.dumps(url)})).id""")
-                sw.evaluate(f"apirev.start({tab}, {{reload: false}})")
-                sw.evaluate("apirev.startExplore({steps: 10, goal: ''})")
+                sw.evaluate(f"endpointAtlas.start({tab}, {{reload: false}})")
+                sw.evaluate("endpointAtlas.startExplore({steps: 10, goal: ''})")
                 st = None
                 for _ in range(120):
-                    st = sw.evaluate("apirev.status()")
+                    st = sw.evaluate("endpointAtlas.status()")
                     if not st["explore"]["running"]:
                         break
                     time.sleep(0.5)
                 assert st["explore"]["finished"] == "end of script", st["explore"]
                 assert not st["explore"]["error"]
-                sw.evaluate("apirev.stop()")
-                har = json.loads(sw.evaluate("apirev.harText()"))
+                sw.evaluate("endpointAtlas.stop()")
+                har = json.loads(sw.evaluate("endpointAtlas.harText()"))
             finally:
                 ctx.close()
     finally:

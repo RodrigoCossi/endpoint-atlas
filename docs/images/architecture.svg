@@ -14,7 +14,7 @@
   </g>
   <g fill="#e2e8f0">
     <text x="40" y="102" font-size="17" font-weight="700">Playwright explorer</text>
-    <text x="40" y="126" font-size="13" fill="#94a3b8">apirev capture / run</text>
+    <text x="40" y="126" font-size="13" fill="#94a3b8">endpoint-atlas capture / run</text>
     <text x="40" y="148" font-size="13" fill="#94a3b8">YAML script, or Claude picks</text>
     <text x="40" y="166" font-size="13" fill="#94a3b8">the clicks (--explore)</text>
     <text x="40" y="232" font-size="17" font-weight="700">Browser extension</text>

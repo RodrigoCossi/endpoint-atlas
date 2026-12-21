@@ -1,6 +1,6 @@
-# apirev — Independent Code Review (2026-12-21)
+# Endpoint Atlas — Independent Code Review (2026-12-21)
 
-**Repository:** RodrigoCossi/apirev (private)  
+**Repository:** Endpoint Atlas (private; original repository URL retained in historical revision links)  
 **Reviewed branch:** main  
 **Reviewed revision:** [0ef052ec48ef5b2105dbeed557c5d3fec451bcc4](https://github.com/RodrigoCossi/apirev/commit/0ef052ec48ef5b2105dbeed557c5d3fec451bcc4)  
 **Reviewer:** ChatGPT  

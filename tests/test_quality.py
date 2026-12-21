@@ -75,8 +75,8 @@ def test_discriminated_endpoint_documents_variants():
     p = RestPlugin()
     p.ingest(_wiki_like())
     op = p.openapi_by_host()["w.org"]["paths"]["/w/api.php"]["get"]
-    assert op["x-apirev-discriminator"] == "action"
-    values = {v["value"]: v["count"] for v in op["x-apirev-variants"]}
+    assert op["x-endpoint-atlas-discriminator"] == "action"
+    values = {v["value"]: v["count"] for v in op["x-endpoint-atlas-variants"]}
     assert values == {"parse": 1, "query": 2}
     titles = {s["title"] for s in op["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"]}
     assert titles == {"action=parse", "action=query"}

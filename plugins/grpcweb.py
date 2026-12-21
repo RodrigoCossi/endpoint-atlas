@@ -356,7 +356,7 @@ class GrpcWebPlugin(Plugin):
             services[m.service.rsplit(".", 1)[-1]].append(f"  rpc {m.method} ({req}) returns ({stream}{resp});{note}")
 
         head = [
-            "// Reconstructed by apirev from gRPC-web traffic, without the original .proto.",
+            "// Reconstructed by Endpoint Atlas from gRPC-web traffic, without the original .proto.",
             "// Field and message names are made up (field_<n>); numbers and wire types are as seen.",
             'syntax = "proto3";',
         ]

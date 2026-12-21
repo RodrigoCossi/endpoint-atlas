@@ -279,7 +279,7 @@ _BUILTIN_SCALARS = {"String", "Int", "Float", "Boolean", "ID"}
 
 
 def parse_sdl(src: str) -> dict[str, str]:
-    """Parses the type-system subset apirev emits and checks that every referenced type is defined.
+    """Parses the type-system subset Endpoint Atlas emits and checks that every referenced type is defined.
 
     Covers `schema`, `scalar`, `type`/`interface` (with `implements`), `union`, `enum` and `input`,
     descriptions, arguments with defaults and directives. Returns {type name: kind}; raises

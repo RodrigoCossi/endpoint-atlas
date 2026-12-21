@@ -1,7 +1,7 @@
 // Service worker: attaches Chrome's debugger to the tab, assembles the network events into a HAR and
-// hands it to the popup (download) or to the local `apirev serve` (analyze).
+// hands it to the popup (download) or to the local `endpoint-atlas serve` (analyze).
 //
-// With the debugger attached Chrome shows the bar "apirev recorder started debugging this browser".
+// With the debugger attached Chrome shows the bar "Endpoint Atlas recorder started debugging this browser".
 // That is expected; closing the bar ends the recording (onDetach). The attached debugger also keeps
 // the service worker alive (Chrome 118+), so the in-memory recording is not lost.
 
@@ -148,13 +148,13 @@ export function status() {
            explore: rec.explore ? { ...rec.explore } : null };
 }
 
-export async function sendToApirev({ llm = false } = {}) {
+export async function sendToEndpointAtlas({ llm = false } = {}) {
   if (rec?.state === "recording") await stop();
   const body = harText();
   const q = new URLSearchParams({ site: rec.startUrl, llm: llm ? "1" : "0" });
   const r = await fetch(`${SERVER}/analyze?${q}`, { method: "POST", body,
                                                      headers: { "content-type": "application/json" } });
-  if (!r.ok) throw new Error(`apirev serve responded ${r.status}: ${await r.text()}`);
+  if (!r.ok) throw new Error(`endpoint-atlas serve responded ${r.status}: ${await r.text()}`);
   const { job } = await r.json();
   await chrome.tabs.create({ url: `${SERVER}/jobs/${job}` });
   return { job };
@@ -213,7 +213,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     stop,
     discard,
     har: async () => ({ har: harText(), name: `${rec.site}-${new Date(rec.startedAt).toISOString().slice(0, 19).replace(/[:T]/g, "-")}.har` }),
-    send: () => sendToApirev(msg.options || {}),
+    send: () => sendToEndpointAtlas(msg.options || {}),
     explore: () => startExplore(msg.options || {}),
     stopExplore: async () => stopExplore(),
   }[msg.cmd];
@@ -223,4 +223,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 });
 
 // Hooks for the automated test (tests/test_extension.py calls them through the service worker).
-globalThis.apirev = { start, stop, discard, harText, status, sendToApirev, serverUp, startExplore, stopExplore };
+globalThis.endpointAtlas = { start, stop, discard, harText, status, sendToEndpointAtlas, serverUp, startExplore, stopExplore };
