@@ -16,6 +16,7 @@ fetch('/graphql', {method:'POST', headers:{'content-type':'application/json'},
   body: JSON.stringify({operationName:'Home', query:'query Home($n: Int!) { feed(first: $n) { __typename id headline } }', variables:{n:3}})});
 fetch('/graphql', {method:'POST', headers:{'content-type':'application/json'},
   body: JSON.stringify({operationName:'Trending', variables:{}, extensions:{persistedQuery:{version:1, sha256Hash:'deadbeef'}}})});
+fetch('/api/v1/me');
 function load(){ fetch('/api/v1/feed?page=2&lang=en'); }
 </script></body></html>"""
 
@@ -38,6 +39,12 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/api/v1/stories/"):
             sid = int(p.rsplit("/", 1)[1])
             body = {"id": sid, "title": f"t{sid}", "published": "2026-12-20T10:00:00Z", "byline": None}
+            return self._send(json.dumps(body).encode(), "application/json")
+        if p == "/api/v1/me":
+            # Só responde com a conta se a sessão (cookie sid) veio junto: simula um site logado.
+            if "sid=sess_XYZ98765432" not in (self.headers.get("cookie") or ""):
+                return self._send(b'{"error": "login required"}', "application/json", 401)
+            body = {"name": "Ana Silva", "email": "ana.silva@corp.example", "plan": "pro"}
             return self._send(json.dumps(body).encode(), "application/json")
         if p == "/api/v1/feed":
             return self._send(json.dumps({"items": [{"id": 1}], "next": None}).encode(), "application/json")

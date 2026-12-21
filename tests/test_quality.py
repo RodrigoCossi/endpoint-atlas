@@ -1,6 +1,8 @@
 """Recursos de qualidade: formatos, enums, mapas, discriminadores, autenticação, formulários,
 exemplos reais, retemplating, GraphQL por resposta, vários HARs e validade do OpenAPI."""
 import json
+import os
+import pytest
 
 import yaml
 from openapi_spec_validator import validate
@@ -236,3 +238,22 @@ def test_component_named_after_common_parent():
     p.ingest([entry("https://x.com/api/summary/abc", resp_body={"content_urls": {"desktop": url, "mobile": url}})])
     comps = p.openapi_by_host()["x.com"]["components"]["schemas"]
     assert list(comps) == ["ContentUrl"]
+
+
+def test_state_path_and_permissions(tmp_path, monkeypatch):
+    from capture import session
+    monkeypatch.setattr(session, "STATE_DIR", str(tmp_path / "st"))
+    p = session.state_path("www.example.com")
+    assert p == str(tmp_path / "st" / "www.example.com.json")
+    session.write_state({"cookies": [], "origins": []}, p)
+    assert os.stat(p).st_mode & 0o777 == 0o600
+    assert session.load_state("www.example.com") == p
+    with pytest.raises(FileNotFoundError):
+        session.load_state("nao-existe")
+
+
+def test_emails_are_not_copied_into_examples():
+    from core.schema import infer_many, trim_example
+    sch = infer_many([{"email": "ana.silva@corp.example"}])
+    assert sch["properties"]["email"]["example"] == "user@example.com"
+    assert trim_example({"bio": "fale com ana@corp.example"}) == {"bio": "fale com user@example.com"}

@@ -281,7 +281,8 @@ class Explorer:
 
 
 def capture(url: str, har_path: str, profile: dict | None = None, headed: bool = False,
-            variables: dict | None = None, log=print, ignore_robots: bool = False) -> dict:
+            variables: dict | None = None, log=print, ignore_robots: bool = False,
+            state: str | None = None) -> dict:
     """Roda o roteiro e grava o HAR. Devolve {'har': caminho, 'blocked': motivo ou None}."""
     from playwright.sync_api import sync_playwright
 
@@ -299,6 +300,7 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
             record_har_content="embed",
             viewport={"width": 1366, "height": 900},
             locale=profile.get("locale", "en-US"),
+            storage_state=state,  # caminho do login salvo por 'apirev login' (ou None)
         )
         page = context.new_page()
         robots = Robots(start, ignore=ignore_robots, log=log)

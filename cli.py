@@ -3,6 +3,7 @@
     apirev capture <url> [--profile roteiro.yaml] [--out site.har] [--headed] [--var k=v]
     apirev analyze <har> [--out out/] [--no-introspect] [--llm]
     apirev run <url>     (capture + analyze)
+    apirev login <url> [--state nome]   (login manual uma vez; capture/run --state reaproveitam)
 """
 from __future__ import annotations
 
@@ -31,8 +32,13 @@ def _vars(pairs):
 def cmd_capture(args) -> dict:
     from capture.playwright_explorer import capture, load_profile
 
+    state = None
+    if args.state:
+        from capture.session import load_state
+        state = load_state(args.state)
+        print(f"Usando a sessão logada {state}")
     result = capture(args.url, args.har, load_profile(args.profile), args.headed, _vars(args.var),
-                     ignore_robots=args.ignore_robots)
+                     ignore_robots=args.ignore_robots, state=state)
     print(f"\nHAR salvo em {result['har']}")
     return result
 
@@ -141,6 +147,7 @@ def main(argv=None):
         p.add_argument("--var", action="append", help="variável do roteiro, ex.: --var query=climate")
         p.add_argument("--ignore-robots", action="store_true",
                        help="não respeita o robots.txt do site (padrão: respeita)")
+        p.add_argument("--state", help="sessão salva por 'apirev login' (nome ou caminho .json)")
 
     def analyze_args(p):
         p.add_argument("--out", default="out", help="pasta de saída")
@@ -159,12 +166,19 @@ def main(argv=None):
     p = sub.add_parser("analyze", help="lê um ou mais HARs e gera OpenAPI/SDL")
     p.add_argument("har", nargs="+", help="um ou mais arquivos HAR (sessões somadas)")
     analyze_args(p)
+    p = sub.add_parser("login", help="abre o navegador para você entrar no site; salva a sessão")
+    p.add_argument("url")
+    p.add_argument("--state", help="nome da sessão (padrão: domínio do site)")
+    p.add_argument("--timeout", type=float, default=15, help="minutos de espera (padrão 15)")
     p = sub.add_parser("run", help="capture + analyze")
     capture_args(p)
     analyze_args(p)
 
     args = ap.parse_args(argv)
-    if args.cmd == "capture":
+    if args.cmd == "login":
+        from capture.session import login
+        login(args.url, args.state or base_domain(args.url), timeout_min=args.timeout)
+    elif args.cmd == "capture":
         cmd_capture(args)
     elif args.cmd == "analyze":
         analyze(args.har, args.out, not args.no_introspect, args.llm,

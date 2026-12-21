@@ -42,7 +42,12 @@ def string_format(value: str) -> str | None:
     return None
 
 
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+
+
 def _example(value: Any) -> Any:
+    if isinstance(value, str):
+        value = EMAIL_RE.sub("user@example.com", value)
     if isinstance(value, str) and len(value) > MAX_EXAMPLE_LEN:
         return value[:MAX_EXAMPLE_LEN] + "…"
     return value
@@ -58,7 +63,7 @@ def infer(value: Any) -> dict:
     if isinstance(value, float):
         return {"type": "number", "x-n": 1}
     if isinstance(value, str):
-        out = {"type": "string", "example": _example(value), "x-n": 1, "x-values": [value]}
+        out = {"type": "string", "example": _example(value), "x-n": 1, "x-values": [_example(value)]}
         fmt = string_format(value)
         if fmt:
             out["format"] = fmt
@@ -188,15 +193,20 @@ def finalize(schema: dict) -> dict:
 
 
 def trim_example(value: Any, max_items: int = 3, max_str: int = 200, depth: int = 0) -> Any:
-    """Exemplo real, encurtado para caber num documento: listas com até 3 itens, strings cortadas."""
+    """Exemplo real, encurtado para caber num documento: listas com até 3 itens, strings cortadas.
+
+    E-mails viram user@example.com: com sessão logada, as respostas trazem os dados da conta.
+    """
     if depth > 8:
         return "…"
     if isinstance(value, dict):
         return {k: trim_example(v, max_items, max_str, depth + 1) for k, v in value.items()}
     if isinstance(value, list):
         return [trim_example(v, max_items, max_str, depth + 1) for v in value[:max_items]]
-    if isinstance(value, str) and len(value) > max_str:
-        return value[:max_str] + "…"
+    if isinstance(value, str):
+        value = EMAIL_RE.sub("user@example.com", value)
+        if len(value) > max_str:
+            return value[:max_str] + "…"
     return value
 
 

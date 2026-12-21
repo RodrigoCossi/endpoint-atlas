@@ -56,3 +56,34 @@ def test_capture_and_analyze_local_site(tmp_path):
     report = open(out / "report.html").read()
     assert "Trending" in report and "/api/v1/stories/{storyId}" in report
     assert "tok_ABC123456789" not in report
+
+
+def test_logged_in_capture_reuses_saved_session(tmp_path):
+    """'apirev login' salva cookies; capture --state os manda; saída sem cookie nem e-mail da conta."""
+    from capture.session import load_state, write_state
+
+    url, srv = serve()
+    host = url.split("//")[1].split(":")[0]
+    state = write_state({"cookies": [{"name": "sid", "value": "sess_XYZ98765432", "domain": host,
+                                      "path": "/", "expires": -1, "httpOnly": True, "secure": False,
+                                      "sameSite": "Lax"}], "origins": []},
+                        str(tmp_path / "state" / "demo.json"))
+    assert oct(os.stat(state).st_mode & 0o777) == "0o600"
+    try:
+        har = str(tmp_path / "logged.har")
+        capture(url, har, {"start": url, "steps": [{"goto": "/"}, {"scroll": 1}]},
+                log=lambda *a: None, state=load_state(state))
+    finally:
+        srv.shutdown()
+
+    out = tmp_path / "out"
+    res = cli.analyze(har, str(out), introspect=False, log=lambda *a: None, domain="127.0.0.1")
+    spec = next(w for w in res["written"] if "openapi-" in w)
+    doc = yaml.safe_load(open(spec))
+    me = doc["paths"]["/api/v1/me"]["get"]["responses"]
+    assert "200" in me, "a sessão salva não foi usada"
+    for w in res["written"]:
+        if os.path.isfile(w):
+            text = open(w, errors="replace").read()
+            assert "sess_XYZ98765432" not in text, w
+            assert "ana.silva@corp.example" not in text, w
