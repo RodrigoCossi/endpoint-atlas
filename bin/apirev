@@ -1,0 +1,4 @@
+#!/bin/sh
+# Atalho: `bin/apirev capture|analyze|run …` com o Python do venv do projeto.
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+exec "$HERE/.venv/bin/python" "$HERE/cli.py" "$@"

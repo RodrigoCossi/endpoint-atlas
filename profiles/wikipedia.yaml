@@ -1,12 +1,16 @@
 # Wikipédia: busca com sugestões (REST), artigos e API clássica.
+# Respeita o robots.txt: sem Special:Random nem página de resultados de busca (o fill só digita).
 start: https://en.wikipedia.org
 vars:
   query: Application programming interface
 steps:
   - goto: /wiki/Main_Page
   - scroll: 3
-  - fill: {selector: 'input[name="search"]', text: '{query}', submit: true}
+  - fill: {selector: 'input[name="search"]', text: '{query}'}
+  - pause: [1.5, 2.5]
   - scroll: 4
   - follow_links: {pattern: '^https://en\.wikipedia\.org/wiki/[^:]+$', max: 3, scroll: 3}
-  - goto: /wiki/Special:Random
+  - goto: /wiki/Representational_state_transfer
+  - hover_links: {pattern: '^https://en\.wikipedia\.org/wiki/[^:#]+$', max: 6}
   - scroll: 3
+  - follow_links: {pattern: '^https://en\.wikipedia\.org/wiki/[^:]+$', max: 2, scroll: 2}

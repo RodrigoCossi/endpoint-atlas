@@ -4,3 +4,4 @@ anthropic>=2
 claude-agent-sdk>=0.2
 # dev
 pytest>=8
+openapi-spec-validator>=0.7

@@ -26,3 +26,8 @@ GitHub: RodrigoCossi/apirev, **privado — nunca tornar público**. Commits com 
 - `--llm` sem API key: backend `claude-code` (Claude Agent SDK, `tools=[]`, `setting_sources=[]`) com o
   token de `claude setup-token` em `~/.config/apirev/claude-oauth-token` (600, criado 2026-12-21, vale
   1 ano). Testado de verdade na Wikipédia e no Twitch (20 operações GraphQL descritas, 0 vazamentos).
+- Revisão de qualidade (2026-12-21): formatos/enum/mapas por ID/exemplos reais (core/schema.py,
+  `finalize` obrigatório antes de escrever), discriminadores (`action=`), securitySchemes, corpos de
+  formulário, vários HARs, GraphQL deduzido de respostas (Twitch: 5→45 tipos), `path_template` do LLM
+  (só aplicado se casar com os caminhos vistos), `report.html`, `robots.txt` respeitado, `hover_links`,
+  `bin/apirev`, teste de integração com site local (`tests/fixtures/demo_site.py`). 83 testes.

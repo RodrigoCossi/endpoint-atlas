@@ -1,0 +1,152 @@
+"""Relatório HTML de uma análise: um arquivo só, que abre em qualquer navegador.
+
+- Aba por host REST com o Swagger UI (carregado da CDN unpkg; precisa de internet para o visual).
+- Aba por endpoint GraphQL: schema SDL, operações com texto e queries persistidas só por hash.
+Os dados vão embutidos no HTML (já mascarados), então o arquivo pode ser enviado para outro aparelho.
+"""
+from __future__ import annotations
+
+import html
+import json
+from datetime import date
+
+
+def _esc(s) -> str:
+    return html.escape(str(s), quote=True)
+
+
+def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], stats: dict) -> str:
+    """openapi_docs: host → documento. graphql: [{endpoint, sdl, operations, persisted, mode}]."""
+    tabs = []
+    for host in sorted(openapi_docs):
+        n = sum(len(v) for v in openapi_docs[host]["paths"].values())
+        tabs.append({"id": f"rest-{len(tabs)}", "kind": "REST", "label": host, "count": n})
+    for g in graphql:
+        n = len(g["operations"]) + len(g["persisted"])
+        tabs.append({"id": f"gql-{len(tabs)}", "kind": "GraphQL", "label": g["endpoint"].split("://", 1)[-1],
+                     "count": n})
+
+    nav = "\n".join(
+        f'<button class="tab" data-tab="{t["id"]}"><span class="kind {t["kind"].lower()}">{t["kind"]}</span>'
+        f'<span class="lbl">{_esc(t["label"])}</span><span class="cnt">{t["count"]}</span></button>'
+        for t in tabs) or '<p class="empty">Nenhuma API encontrada nesta captura.</p>'
+
+    panels = []
+    rest_specs = {}
+    i = 0
+    for host in sorted(openapi_docs):
+        tid = tabs[i]["id"]
+        rest_specs[tid] = openapi_docs[host]
+        panels.append(f'<section class="panel" id="{tid}"><div class="swagger" id="sw-{tid}"></div></section>')
+        i += 1
+    for g in graphql:
+        tid = tabs[i]["id"]
+        i += 1
+        ops_rows = "\n".join(
+            f"<tr><td><code>{_esc(o.get('operationName') or '(sem nome)')}</code></td><td>{o['count']}</td>"
+            f"<td>{_esc(o.get('description', ''))}</td>"
+            f"<td><details><summary>query</summary><pre>{_esc(o.get('query') or '')}</pre></details></td></tr>"
+            for o in sorted(g["operations"], key=lambda o: -o["count"]))
+        pq_rows = "\n".join(
+            f"<tr><td><code>{_esc(p.get('operationName') or '(sem nome)')}</code></td><td>{p['count']}</td>"
+            f"<td>{_esc(p.get('description', ''))}</td>"
+            f"<td><code class='hash'>{_esc(p['sha256Hash'][:16])}…</code></td>"
+            f"<td><details><summary>variáveis</summary><pre>"
+            f"{_esc(json.dumps(p.get('variables_examples', [])[:1], ensure_ascii=False, indent=1))}</pre></details></td></tr>"
+            for p in sorted(g["persisted"], key=lambda p: -p["count"]))
+        mode = {
+            "introspection": "Schema completo (o servidor aceitou introspecção).",
+            "refused": "Schema parcial: o servidor recusou introspecção; reconstruído a partir das queries e respostas.",
+        }.get(g["mode"], "Schema parcial (introspecção não tentada); reconstruído a partir das queries e respostas.")
+        panels.append(f"""<section class="panel" id="{tid}">
+  <div class="gql">
+    <h2>{_esc(g['endpoint'])}</h2>
+    <p class="muted">{mode}</p>
+    <h3>Operações com texto <span class="pill">{len(g['operations'])}</span></h3>
+    {'<table><thead><tr><th>operação</th><th>vezes</th><th>descrição</th><th></th></tr></thead><tbody>' + ops_rows + '</tbody></table>' if ops_rows else '<p class="muted">Nenhuma.</p>'}
+    <h3>Queries persistidas só por hash <span class="pill">{len(g['persisted'])}</span></h3>
+    <p class="muted">O cliente mandou só o hash da query; o texto não aparece no tráfego. Os tipos dessas
+       operações foram deduzidos das respostas e aparecem marcados no schema.</p>
+    {'<table><thead><tr><th>operação</th><th>vezes</th><th>descrição</th><th>hash</th><th></th></tr></thead><tbody>' + pq_rows + '</tbody></table>' if pq_rows else '<p class="muted">Nenhuma.</p>'}
+    <h3>Schema (SDL)</h3>
+    <pre class="sdl">{_esc(g['sdl'])}</pre>
+  </div>
+</section>""")
+
+    chips = "".join(f'<span class="chip">{c}</span>' for c in [
+        f"<b>{stats.get('requests', 0)}</b> requisições analisadas",
+        f"<b>{stats.get('rest_endpoints', 0)}</b> endpoints REST",
+        f"<b>{stats.get('graphql_ops', 0)}</b> operações GraphQL",
+        "revisado pelo <b>Claude</b>" if stats.get("llm") else "sem revisão por LLM",
+        "cookies e tokens <b>mascarados</b>",
+    ])
+
+    return f"""<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>apirev · {_esc(site)}</title>
+<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+<style>
+  :root {{ --bg:#f6f7f9; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --rest:#2563eb; --gql:#db2777; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; background:var(--bg); color:var(--ink);
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }}
+  .hero {{ background:#0f172a; color:#e2e8f0; padding:22px 24px 18px; }}
+  .hero h1 {{ margin:0 0 4px; font-size:22px; font-weight:650; color:#fff; }}
+  .hero p {{ margin:0; font-size:14px; color:#94a3b8; line-height:1.5; max-width:900px; }}
+  .chips {{ margin-top:12px; display:flex; flex-wrap:wrap; gap:8px; }}
+  .chip {{ font-size:12px; padding:4px 10px; border-radius:999px; background:#1e293b; color:#cbd5e1;
+          border:1px solid #334155; }}
+  .chip b {{ color:#fff; }}
+  nav {{ display:flex; gap:8px; flex-wrap:wrap; padding:14px 24px; background:#fff;
+        border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }}
+  .tab {{ display:flex; align-items:center; gap:8px; border:1px solid var(--line); background:#fff;
+         border-radius:10px; padding:7px 12px; font-size:14px; cursor:pointer; color:var(--ink); }}
+  .tab.on {{ border-color:var(--ink); box-shadow:0 1px 0 var(--ink); }}
+  .kind {{ font-size:11px; font-weight:700; padding:2px 7px; border-radius:6px; color:#fff; }}
+  .kind.rest {{ background:var(--rest); }} .kind.graphql {{ background:var(--gql); }}
+  .cnt {{ font-size:12px; color:var(--muted); }}
+  .panel {{ display:none; max-width:1120px; margin:0 auto; padding:8px 12px 48px; }}
+  .panel.on {{ display:block; }}
+  .swagger-ui .topbar {{ display:none; }}
+  .gql h2 {{ font-size:20px; margin:22px 0 4px; word-break:break-all; }}
+  .gql h3 {{ font-size:16px; margin:26px 0 8px; }}
+  .muted {{ color:var(--muted); font-size:14px; line-height:1.5; margin:4px 0; }}
+  .pill {{ font-size:12px; background:#fce7f3; color:var(--gql); padding:2px 8px; border-radius:999px; }}
+  table {{ width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--line);
+          border-radius:10px; overflow:hidden; font-size:14px; }}
+  th, td {{ text-align:left; padding:9px 12px; border-bottom:1px solid var(--line); vertical-align:top; }}
+  th {{ background:#f8fafc; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }}
+  td code {{ font-size:13px; }} .hash {{ color:var(--muted); }}
+  details summary {{ cursor:pointer; color:var(--rest); font-size:13px; }}
+  pre {{ background:#0f172a; color:#e2e8f0; padding:14px; border-radius:10px; overflow:auto;
+        font-size:12.5px; line-height:1.5; max-height:520px; }}
+  pre.sdl {{ max-height:none; }}
+  .empty {{ color:var(--muted); }}
+</style></head><body>
+<header class="hero">
+  <h1>{_esc(site)} — API reconstruída</h1>
+  <p>Documentação gerada pelo <b>apirev</b> em {date.today().strftime('%d/%m/%Y')} a partir do tráfego de uma
+     navegação automática. Nada vem de documentação oficial: tudo saiu do que o navegador conversou com o servidor.</p>
+  <div class="chips">{chips}</div>
+</header>
+<nav>{nav}</nav>
+{''.join(panels)}
+<script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script>
+  const specs = {json.dumps(rest_specs, ensure_ascii=False)};
+  const loaded = {{}};
+  function show(id) {{
+    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === id));
+    document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === id));
+    if (specs[id] && !loaded[id] && window.SwaggerUIBundle) {{
+      loaded[id] = true;
+      SwaggerUIBundle({{ spec: specs[id], dom_id: '#sw-' + id, docExpansion: 'list',
+                         defaultModelsExpandDepth: 0, defaultModelExpandDepth: 3 }});
+    }}
+  }}
+  document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => show(t.dataset.tab)));
+  const first = document.querySelector('.tab');
+  if (first) show(first.dataset.tab);
+</script>
+</body></html>"""

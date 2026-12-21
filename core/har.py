@@ -98,6 +98,23 @@ def response_json(entry: dict) -> Any:
     return _try_json(_content_text(entry["response"].get("content")))
 
 
+def request_form(entry: dict) -> dict[str, str] | None:
+    """Corpo application/x-www-form-urlencoded como dict (None se não for formulário)."""
+    pd = entry["request"].get("postData") or {}
+    if "x-www-form-urlencoded" not in (pd.get("mimeType") or "").lower():
+        return None
+    if pd.get("params"):
+        return {p["name"]: p.get("value", "") for p in pd["params"]}
+    return dict(parse_qsl(pd.get("text") or "", keep_blank_values=True))
+
+
+def mask_header_value(name: str, value: str) -> str:
+    """`Authorization: Bearer xyz` vira `Bearer ***`: o esquema documenta a autenticação, o token não."""
+    if name.lower() in ("authorization", "proxy-authorization") and " " in value.strip():
+        return value.strip().split(" ", 1)[0] + " " + MASK
+    return MASK
+
+
 def is_json_entry(entry: dict) -> bool:
     """Resposta JSON (pelo mimeType ou pelo conteúdo), ou requisição com corpo JSON."""
     m = mime(entry).lower()
@@ -172,7 +189,7 @@ def mask_entry(entry: dict) -> dict:
         part = e.get(side) or {}
         for h in part.get("headers") or []:
             if is_sensitive_name(h.get("name", "")):
-                h["value"] = MASK
+                h["value"] = mask_header_value(h.get("name", ""), h.get("value", ""))
         for c in part.get("cookies") or []:
             c["value"] = MASK
     req = e["request"]
@@ -187,6 +204,10 @@ def mask_entry(entry: dict) -> dict:
         for p in pd.get("params") or []:
             if is_sensitive_name(p.get("name", "")):
                 p["value"] = MASK
+        form = request_form(e)
+        if form and "params" not in pd and any(is_sensitive_name(k) for k in form):
+            from urllib.parse import urlencode
+            pd["text"] = urlencode([(k, MASK if is_sensitive_name(k) else v) for k, v in form.items()])
     content = e["response"].get("content") or {}
     if content.get("text") is not None:
         text = _content_text(content)
@@ -280,7 +301,10 @@ def scrub(entry: dict, secrets: set[str]) -> dict:
     return json.loads(text) if hit else entry
 
 
-def load_masked(path: str) -> list[dict]:
-    raw = load_entries(path)
+def load_masked(path: str | list[str]) -> list[dict]:
+    """Um ou vários HARs, mascarados. Os segredos são juntados de todos os arquivos antes da varredura,
+    então um token visto num HAR também é apagado onde reaparecer em outro."""
+    paths = [path] if isinstance(path, str) else list(path)
+    raw = [e for p in paths for e in load_entries(p)]
     secrets = collect_secrets(raw)
     return [scrub(mask_entry(e), secrets) for e in raw]

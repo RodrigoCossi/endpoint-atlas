@@ -12,6 +12,7 @@ Generaliza o nyt_capture.py. O roteiro é uma lista de passos (YAML), por exempl
       - goto: /search?query={query}
       - click: {role: button, name: Show More}
       - fill: {selector: 'input[type=search]', text: '{query}', submit: true}
+      - hover_links: {pattern: '/wiki/', max: 5}
       - pause: [1, 2.5]
 
 Sem roteiro, usa DEFAULT_STEPS: home, banners, rolagem e até 3 links do mesmo host.
@@ -23,6 +24,8 @@ from __future__ import annotations
 import random
 import re
 import time
+import urllib.request
+import urllib.robotparser
 from urllib.parse import quote_plus, urljoin, urlparse
 
 import yaml
@@ -45,6 +48,44 @@ class Blocked(RuntimeError):
     pass
 
 
+class Robots:
+    """robots.txt do site, para o agente "*". Sem arquivo (ou erro de rede) = tudo permitido.
+
+    Vale para as navegações do roteiro (goto e links seguidos). Interações dentro da página
+    (digitar, clicar em botões) não são navegações de robô e não passam por aqui.
+    """
+
+    def __init__(self, start: str, ignore: bool = False, log=print):
+        self.ignore = ignore
+        self.parsers: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+        self.log = log
+        if not ignore:
+            self._load(start)
+
+    def _load(self, url: str):
+        u = urlparse(url)
+        origin = f"{u.scheme}://{u.netloc}"
+        if origin in self.parsers:
+            return self.parsers[origin]
+        rp = None
+        try:
+            req = urllib.request.Request(origin + "/robots.txt", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                if r.status == 200:
+                    rp = urllib.robotparser.RobotFileParser()
+                    rp.parse(r.read().decode("utf-8", "replace").splitlines())
+        except Exception:
+            rp = None
+        self.parsers[origin] = rp
+        return rp
+
+    def allowed(self, url: str) -> bool:
+        if self.ignore:
+            return True
+        rp = self._load(url)
+        return True if rp is None else rp.can_fetch("*", url)
+
+
 def pause(a=1.0, b=2.5):
     # Ritmo de gente, não de robô.
     time.sleep(random.uniform(a, b))
@@ -63,11 +104,12 @@ def _fmt(text: str, variables: dict, url: bool = False) -> str:
 
 
 class Explorer:
-    def __init__(self, page, start: str, variables: dict, log=print):
+    def __init__(self, page, start: str, variables: dict, log=print, robots: Robots | None = None):
         self.page = page
         self.start = start
         self.vars = variables
         self.log = log
+        self.robots = robots or Robots(start, ignore=True)
         self.blocked: str | None = None
         page.on("response", self._watch)
 
@@ -91,6 +133,9 @@ class Explorer:
 
     def goto(self, target):
         url = urljoin(self.start, _fmt(target, self.vars, url=True))
+        if not self.robots.allowed(url):
+            self.log(f"  (robots.txt proíbe {url}, pulando; --ignore-robots para forçar)")
+            return
         self.log(f"→ {url}")
         self.page.goto(url, wait_until="domcontentloaded")
         pause(0.8, 1.6)
@@ -149,6 +194,8 @@ class Explorer:
                 continue
             if spec.get("same_host", not pattern) and urlparse(href).netloc != host:
                 continue
+            if not self.robots.allowed(href):
+                continue
             found.append(href)
         origin = self.page.url
         for url in found[: int(spec.get("max", 3))]:
@@ -168,6 +215,29 @@ class Explorer:
                 raise
             except Exception as exc:
                 self.log(f"  ({type(exc).__name__}, pulando)")
+
+    def hover_links(self, spec):
+        """Passa o mouse sobre links visíveis (prévias, menus e tooltips costumam chamar a API)."""
+        pattern = re.compile(spec["pattern"]) if spec.get("pattern") else None
+        links = self.page.locator("a[href]")
+        done = 0
+        for i in range(min(links.count(), 300)):
+            if done >= int(spec.get("max", 5)):
+                break
+            a = links.nth(i)
+            try:
+                href = a.evaluate("e => e.href")
+                if (pattern and not pattern.search(href)) or not a.is_visible():
+                    continue
+                a.scroll_into_view_if_needed(timeout=2000)
+                a.hover(timeout=2000)
+                pause(1.2, 2.0)
+                self.page.mouse.move(5, 5)
+                pause(0.3, 0.6)
+                done += 1
+            except Exception:
+                continue
+        self.log(f"  passou o mouse em {done} links")
 
     def _click_link(self, url) -> bool:
         """Clica (mouse de verdade) no primeiro <a> visível que aponta para url. False se não achar."""
@@ -211,7 +281,7 @@ class Explorer:
 
 
 def capture(url: str, har_path: str, profile: dict | None = None, headed: bool = False,
-            variables: dict | None = None, log=print) -> dict:
+            variables: dict | None = None, log=print, ignore_robots: bool = False) -> dict:
     """Roda o roteiro e grava o HAR. Devolve {'har': caminho, 'blocked': motivo ou None}."""
     from playwright.sync_api import sync_playwright
 
@@ -231,7 +301,8 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
             locale=profile.get("locale", "en-US"),
         )
         page = context.new_page()
-        explorer = Explorer(page, start, variables, log)
+        robots = Robots(start, ignore=ignore_robots, log=log)
+        explorer = Explorer(page, start, variables, log, robots)
         blocked = None
         try:
             explorer.run(steps)

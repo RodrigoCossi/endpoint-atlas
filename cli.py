@@ -31,7 +31,8 @@ def _vars(pairs):
 def cmd_capture(args) -> dict:
     from capture.playwright_explorer import capture, load_profile
 
-    result = capture(args.url, args.har, load_profile(args.profile), args.headed, _vars(args.var))
+    result = capture(args.url, args.har, load_profile(args.profile), args.headed, _vars(args.var),
+                     ignore_robots=args.ignore_robots)
     print(f"\nHAR salvo em {result['har']}")
     return result
 
@@ -51,7 +52,7 @@ def in_domain(entry: dict, domain: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
-def analyze(har: str, out_dir: str, introspect: bool = True, llm: bool = False, log=print,
+def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bool = False, log=print,
             domain: str | None = None, llm_backend: str = "auto") -> dict:
     entries = load_masked(har)
     if domain:
@@ -75,14 +76,16 @@ def analyze(har: str, out_dir: str, introspect: bool = True, llm: bool = False, 
         log(f"→ revisão com o Claude (Sonnet, via {'API' if backend == 'api' else 'assinatura do Claude Code'})…")
         result = review(summaries) if backend == "api" else review_via_claude_code(summaries)
         rest = next((p for p in plugins if p.name == "rest"), None)
-        if rest is not None:
-            apply_review(rest, result)
+        gql = next((p for p in plugins if p.name == "graphql"), None)
+        for line in apply_review(rest, result, gql):
+            log(f"  {line}")
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "llm_review.json"), "w", encoding="utf-8") as f:
             json.dump(result, f, indent=1, ensure_ascii=False)
         llm_file = os.path.join(out_dir, "llm_review.json")
         for issue in result.get("grouping_issues", []):
             log(f"  agrupamento? {issue}")
+        summaries = {p.name: p.summary() for p in plugins}  # reflete templates e nomes revisados
 
     written = [llm_file] if llm else []
     for p in plugins:
@@ -90,6 +93,24 @@ def analyze(har: str, out_dir: str, introspect: bool = True, llm: bool = False, 
     with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summaries, f, indent=1, ensure_ascii=False)
     written.append(os.path.join(out_dir, "summary.json"))
+
+    from core.report import build_report
+
+    rest_p = next((p for p in plugins if p.name == "rest"), None)
+    gql_p = next((p for p in plugins if p.name == "graphql"), None)
+    gql_report = getattr(gql_p, "report", []) if gql_p else []
+    docs = rest_p.openapi_by_host() if rest_p else {}
+    stats = {
+        "requests": len(entries),
+        "rest_endpoints": sum(len(v) for d in docs.values() for v in d["paths"].values()),
+        "graphql_ops": sum(len(g["operations"]) + len(g["persisted"]) for g in gql_report),
+        "llm": llm,
+    }
+    site = domain or (sorted(docs)[0] if docs else "captura")
+    report_path = os.path.join(out_dir, "report.html")
+    with open(report_path, "w", encoding="utf-8") as f:
+        f.write(build_report(site, docs, gql_report, stats))
+    written.append(report_path)
 
     rest = summaries.get("rest", {}).get("endpoints", [])
     gql = summaries.get("graphql", {}).get("endpoints", [])
@@ -118,6 +139,8 @@ def main(argv=None):
         p.add_argument("--har", default="capture.har", help="arquivo HAR de saída")
         p.add_argument("--headed", action="store_true", help="abre a janela do navegador")
         p.add_argument("--var", action="append", help="variável do roteiro, ex.: --var query=climate")
+        p.add_argument("--ignore-robots", action="store_true",
+                       help="não respeita o robots.txt do site (padrão: respeita)")
 
     def analyze_args(p):
         p.add_argument("--out", default="out", help="pasta de saída")
@@ -133,8 +156,8 @@ def main(argv=None):
 
     p = sub.add_parser("capture", help="navega e grava um HAR")
     capture_args(p)
-    p = sub.add_parser("analyze", help="lê um HAR e gera OpenAPI/SDL")
-    p.add_argument("har")
+    p = sub.add_parser("analyze", help="lê um ou mais HARs e gera OpenAPI/SDL")
+    p.add_argument("har", nargs="+", help="um ou mais arquivos HAR (sessões somadas)")
     analyze_args(p)
     p = sub.add_parser("run", help="capture + analyze")
     capture_args(p)

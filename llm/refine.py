@@ -28,6 +28,9 @@ For each REST endpoint:
   path, the examples and the parameters. Say "probably" when you are inferring.
 - For each {param} in the template, propose a better camelCase name if the current one is generic
   (id, hash, slug, param, token...). Keep the current name if it is already good.
+- path_template: if a literal path segment is clearly a variable value (an article title, a username,
+  a slug, a date) even though it was seen only once, return the path with that segment replaced by a
+  {camelCaseName}. Otherwise return the path unchanged. Every example path must still match it.
 For GraphQL operations, write a one-line description each.
 Under grouping_issues, list templates that look wrongly merged (different resources collapsed into one
 {param}) or wrongly split (the same resource under several templates). Empty list if none.
@@ -48,6 +51,7 @@ OUTPUT_SCHEMA = {
                     "path": {"type": "string"},
                     "summary": {"type": "string"},
                     "description": {"type": "string"},
+                    "path_template": {"type": "string"},
                     "param_renames": {
                         "type": "array",
                         "items": {
@@ -58,7 +62,8 @@ OUTPUT_SCHEMA = {
                         },
                     },
                 },
-                "required": ["host", "method", "path", "summary", "description", "param_renames"],
+                "required": ["host", "method", "path", "summary", "description", "path_template",
+                             "param_renames"],
                 "additionalProperties": False,
             },
         },
@@ -202,15 +207,30 @@ def review(summaries: dict, client=None, model: str = MODEL) -> dict:
     return json.loads(text)
 
 
-def apply_review(rest_plugin, result: dict) -> None:
-    """Aplica descrições e renomeações de parâmetros ao plugin REST (o agrupamento não muda)."""
+def apply_review(rest_plugin, result: dict, graphql_plugin=None) -> list[str]:
+    """Aplica a revisão: templates de caminho (só se casarem com os caminhos vistos), descrições,
+    renomeação de parâmetros e descrições das operações GraphQL. Devolve o log do que mudou."""
+    log: list[str] = []
     overrides = {}
     for item in result.get("rest", []):
+        host, method, path = item["host"], item["method"].upper(), item["path"]
+        new = item.get("path_template") or path
+        if rest_plugin is not None and new != path:
+            if rest_plugin.retemplate(host, method, path, new):
+                log.append(f"template: {method} {path} → {new}")
+                path = new
+            else:
+                log.append(f"template recusado (não casa com os caminhos vistos): {path} → {new}")
         renames = {r["from"]: r["to"] for r in item.get("param_renames", [])
                    if r["from"] != r["to"] and _PARAM_RE.match(r["to"])}
-        overrides[(item["host"], item["method"].upper(), item["path"])] = {
+        overrides[(host, method, path)] = {
             "summary": item.get("summary"),
             "description": item.get("description"),
             "param_renames": renames,
         }
-    rest_plugin.overrides = overrides
+    if rest_plugin is not None:
+        rest_plugin.overrides = overrides
+    if graphql_plugin is not None:
+        for g in result.get("graphql", []):
+            graphql_plugin.descriptions[(g["endpoint"], g["operation"])] = g["description"]
+    return log

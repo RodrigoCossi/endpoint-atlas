@@ -37,7 +37,8 @@ def test_mask_headers_cookies_and_query():
     )
     m = mask_entry(e)
     h = {x["name"]: x["value"] for x in m["request"]["headers"]}
-    assert h["Cookie"] == h["Authorization"] == h["csrf-token"] == MASK
+    assert h["Cookie"] == h["csrf-token"] == MASK
+    assert h["Authorization"] == "Bearer ***"  # o esquema fica, o token não
     assert h["X-Custom"] == "keep"
     assert m["response"]["headers"][0]["value"] == MASK
     assert m["request"]["cookies"][0]["value"] == MASK

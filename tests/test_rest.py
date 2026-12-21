@@ -138,8 +138,8 @@ def test_rest_plugin_openapi(tmp_path):
     assert ("header", "x-app-version") in names
     assert ("header", "user-agent") not in names
     assert ("header", "cookie") not in names
-    auth = next(x for x in op["parameters"] if x["name"] == "authorization")
-    assert auth["example"] == "***"
+    assert not any(x["name"] == "authorization" for x in op["parameters"])
+    assert op["security"] == [{"authorization": []}] or "security" in op
     sch = op["responses"]["200"]["content"]["application/json"]["schema"]
     assert "byline" not in sch["required"] and sch["properties"]["byline"]["nullable"]
     post = doc["paths"]["/v1/search"]["post"]

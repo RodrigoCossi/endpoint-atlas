@@ -185,6 +185,8 @@ def _better(old: str | None, new: str) -> str:
 class FieldInfo:
     type: str | None = None
     args: dict[str, str] = field(default_factory=dict)
+    # "query": visto numa seleção com texto; "response": só deduzido de uma resposta (query por hash).
+    sources: set[str] = field(default_factory=set)
 
 
 class SchemaBuilder:
@@ -193,6 +195,7 @@ class SchemaBuilder:
         self.unions: dict[str, set[str]] = defaultdict(set)
         self.abstract: dict[str, set[str]] = defaultdict(set)  # condição de fragmento → concretos
         self.op_count = 0
+        self.response_only_ops: list[str] = []
 
     def add(self, op: CapturedOp) -> bool:
         if not op.query:
@@ -242,6 +245,7 @@ class SchemaBuilder:
 
     def _field(self, sel: Field, items, type_name, fields, fragments, var_defs):
         fi = fields.setdefault(sel.name, FieldInfo())
+        fi.sources.add("query")
         for arg, val in sel.args.items():
             t = var_defs.get(val.name, "Unknown") if isinstance(val, Var) else _literal_type(val)
             fi.args[arg] = _better(fi.args.get(arg), t)
@@ -297,6 +301,54 @@ class SchemaBuilder:
                 continue
             self._walk(sel.selections, group, tname, fragments, var_defs)
 
+    def add_response_only(self, op: CapturedOp) -> bool:
+        """Query persistida sem texto: deduz tipos e campos só pela resposta.
+
+        Sem o texto não há argumentos nem aliases conhecidos (uma chave da resposta pode ser um
+        alias); os campos deduzidos assim ficam marcados no SDL.
+        """
+        data = op.response.get("data") if isinstance(op.response, dict) else None
+        if not isinstance(data, dict) or not data:
+            return False
+        name = op.name or ""
+        root = "Mutation" if re.search(r"mutation$|^(update|create|delete|set|add|remove|send|connect)",
+                                        name, re.I) else "Query"
+        self._walk_data(data, root)
+        self.response_only_ops.append(name or "(sem nome)")
+        return True
+
+    def _walk_data(self, obj: dict, type_name: str):
+        fields = self.types[type_name]
+        for key, value in obj.items():
+            if key.startswith("__"):
+                continue
+            fi = fields.setdefault(key, FieldInfo())
+            fi.sources.add("response")
+            is_list = isinstance(value, list)
+            items = value if is_list else [value]
+            objs = [o for o in items if isinstance(o, dict)]
+            if objs:
+                typenames = sorted({o["__typename"] for o in objs if o.get("__typename")})
+                if len(typenames) > 1:
+                    child = f"{_pascal(key)}Union"
+                    self.unions[child].update(typenames)
+                elif typenames:
+                    child = typenames[0]
+                elif fi.type and fi.type.strip("[]") not in ("Unknown",) and fi.type.strip("[]")[:1].isupper() \
+                        and fi.type.strip("[]") not in ("String", "Int", "Float", "Boolean", "ID"):
+                    child = fi.type.strip("[]")
+                else:
+                    child = _pascal(_singular(key) if is_list else key)
+                if not fi.type or "Unknown" in fi.type:
+                    fi.type = f"[{child}]" if is_list else child
+                for o in objs:
+                    tname = o.get("__typename") or child
+                    if tname not in self.unions:
+                        self._walk_data(o, tname)
+            else:
+                t = _scalar_of(items)
+                fi.type = _better(fi.type, f"[{t}]" if is_list else t)
+
     def to_sdl(self, header: str = "") -> str:
         lines = [header.rstrip(), ""] if header else []
         uses_unknown = False
@@ -315,7 +367,8 @@ class SchemaBuilder:
                 if fi.args:
                     args = "(" + ", ".join(f"{a}: {t}" for a, t in sorted(fi.args.items())) + ")"
                 uses_unknown |= "Unknown" in ftype or "Unknown" in args
-                lines.append(f"  {fname}{args}: {ftype}")
+                note = "  # ← resposta" if fi.sources == {"response"} else ""
+                lines.append(f"  {fname}{args}: {ftype}{note}")
             lines.append("}")
             lines.append("")
         for uname, members in sorted(self.unions.items()):
@@ -489,6 +542,8 @@ class GraphQLPlugin(Plugin):
         self.introspect = introspect
         self.post = post
         self.endpoints: dict[str, EndpointState] = {}
+        # Preenchido pelo passo com LLM: (endpoint, operationName) → descrição.
+        self.descriptions: dict[tuple, str] = {}
 
     def detect(self, entry: dict) -> bool:
         return is_graphql(entry)
@@ -556,20 +611,29 @@ class GraphQLPlugin(Plugin):
             text = op.query or (known.get(op.sha256) if op.sha256 else None)
             if text:
                 b.add(CapturedOp(op.endpoint, op.name, text, op.sha256, op.variables, op.response, op.status))
+            else:
+                b.add_response_only(op)
         return b
 
     def emit(self, out_dir: str) -> list[str]:
         written = []
+        self.report = []  # usado pelo relatório HTML
         for url, st in sorted(self.endpoints.items()):
             d = os.path.join(out_dir, "graphql-" + re.sub(r"[^A-Za-z0-9.-]+", "_", url.split("://", 1)[-1]).strip("_"))
             os.makedirs(d, exist_ok=True)
             ops, persisted = self._operations_table(st)
+            for row in persisted:
+                row["response_shape"] = js.finalize(row["response_shape"])
+            for row in ops + persisted:
+                desc = self.descriptions.get((url, row.get("operationName") or ""))
+                if desc:
+                    row["description"] = desc
 
             if st.introspection:
                 p = os.path.join(d, "schema.graphql")
                 with open(p, "w", encoding="utf-8") as f:
-                    f.write(f"# Schema COMPLETO obtido por introspecção em {url}\n\n")
-                    f.write(introspection_to_sdl(st.introspection))
+                    sdl = f"# Schema COMPLETO obtido por introspecção em {url}\n\n" + introspection_to_sdl(st.introspection)
+                    f.write(sdl)
                 written.append(p)
                 p = os.path.join(d, "introspection.json")
                 with open(p, "w", encoding="utf-8") as f:
@@ -580,14 +644,21 @@ class GraphQLPlugin(Plugin):
                 why = "introspecção recusada" if st.introspection_tried else "introspecção não tentada"
                 header = (
                     f"# Schema PARCIAL reconstruído pelo apirev para {url}\n"
-                    f"# ({why}; {b.op_count} capturas com texto da query, {len(persisted)} queries só por hash)\n"
-                    "# Só contém o que o cliente pediu. Nulidade desconhecida: todos os campos anuláveis."
+                    f"# ({why}; {b.op_count} capturas com texto da query, {len(persisted)} queries só por hash,\n"
+                    f"#  {len(set(b.response_only_ops))} delas com tipos deduzidos só pela resposta)\n"
+                    "# Só contém o que o cliente pediu. Nulidade desconhecida: todos os campos anuláveis.\n"
+                    "# Campos com `# ← resposta` vieram só de respostas (query sem texto): argumentos e\n"
+                    "# aliases desconhecidos; o nome pode ser um alias."
                 )
                 p = os.path.join(d, "schema.partial.graphql")
+                sdl = b.to_sdl(header)
                 with open(p, "w", encoding="utf-8") as f:
-                    f.write(b.to_sdl(header))
+                    f.write(sdl)
                 written.append(p)
 
+            self.report.append({"endpoint": url, "sdl": sdl, "operations": ops, "persisted": persisted,
+                                "mode": "introspection" if st.introspection
+                                else ("refused" if st.introspection_tried else "not-tried")})
             p = os.path.join(d, "operations.json")
             with open(p, "w", encoding="utf-8") as f:
                 json.dump(ops, f, indent=1, ensure_ascii=False)

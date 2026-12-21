@@ -1,0 +1,196 @@
+"""Recursos de qualidade: formatos, enums, mapas, discriminadores, autenticação, formulários,
+exemplos reais, retemplating, GraphQL por resposta, vários HARs e validade do OpenAPI."""
+import json
+
+import yaml
+from openapi_spec_validator import validate
+
+import cli
+from core import schema as js
+from core.har import load_masked
+from llm.refine import apply_review
+from plugins.graphql import GraphQLPlugin, SchemaBuilder, extract_ops
+from plugins.rest import RestPlugin, find_discriminator
+from tests.fixtures.builders import entry, har
+
+
+# ---------------------------------------------------------------- schema
+
+def test_string_formats():
+    s = js.infer_many([{"at": "2026-12-20T10:00:00Z", "d": "2026-12-20", "u": "https://x.com/a",
+                        "id": "550e8400-e29b-41d4-a716-446655440000", "m": "a@b.com", "ip": "10.0.0.1"}])
+    p = s["properties"]
+    assert [p[k]["format"] for k in ("at", "d", "u", "id", "m", "ip")] == \
+        ["date-time", "date", "uri", "uuid", "email", "ipv4"]
+
+
+def test_format_dropped_when_samples_disagree():
+    s = js.infer_many(["2026-12-20", "ontem"])
+    assert "format" not in s
+
+
+def test_enum_for_few_repeated_values():
+    s = js.infer_many([{"kind": k} for k in ["article", "video", "article", "video", "article", "live"]])
+    assert s["properties"]["kind"]["enum"] == ["article", "live", "video"]
+
+
+def test_no_enum_for_free_text():
+    s = js.infer_many([{"t": f"title {i}"} for i in range(8)])
+    assert "enum" not in s["properties"]["t"]
+
+
+def test_map_by_id_becomes_additional_properties():
+    obj = {str(1000 + i): {"name": f"n{i}", "score": i} for i in range(10)}
+    s = js.infer_many([obj])
+    assert "properties" not in s and s["additionalProperties"]["properties"]["score"]["type"] == "integer"
+    assert "Mapa indexado por ID" in s["description"]
+
+
+def test_null_only_gets_description_and_no_internal_keys():
+    s = js.infer_many([{"a": None}, {"a": None}])
+    assert "Sempre null" in s["properties"]["a"]["description"]
+    assert "x-n" not in json.dumps(s)
+
+
+# ---------------------------------------------------------------- REST
+
+def _wiki_like():
+    out = []
+    for action, resp in [("query", {"query": {"pages": [{"title": "A"}]}}),
+                         ("parse", {"parse": {"text": "<p>x</p>"}}),
+                         ("query", {"query": {"pages": []}})]:
+        out.append(entry(f"https://w.org/w/api.php?action={action}&format=json", resp_body=resp))
+    return out
+
+
+def test_discriminator_detection():
+    assert find_discriminator([{"action": "a", "x": "1"}, {"action": "b"}]) == "action"
+    assert find_discriminator([{"page": "1"}, {"page": "2"}]) is None
+    assert find_discriminator([{"action": "a"}, {"other": "b"}]) is None  # não está em todas
+
+
+def test_discriminated_endpoint_documents_variants():
+    p = RestPlugin()
+    p.ingest(_wiki_like())
+    op = p.openapi_by_host()["w.org"]["paths"]["/w/api.php"]["get"]
+    assert op["x-apirev-discriminator"] == "action"
+    values = {v["value"]: v["count"] for v in op["x-apirev-variants"]}
+    assert values == {"parse": 1, "query": 2}
+    titles = {s["title"] for s in op["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"]}
+    assert titles == {"action=parse", "action=query"}
+
+
+def test_security_schemes():
+    ents = [entry("https://api.x.com/v1/me", req_headers={"Authorization": "Bearer abc12345678", "X-Api-Key": "k1234567890"},
+                  resp_body={"id": 1})]
+    p = RestPlugin()
+    p.ingest([e for e in [__import__("core.har", fromlist=["mask_entry"]).mask_entry(x) for x in ents]])
+    doc = p.openapi_by_host()["api.x.com"]
+    schemes = doc["components"]["securitySchemes"]
+    assert schemes["bearerAuth"] == {"type": "http", "scheme": "bearer"}
+    assert schemes["xApiKey"]["in"] == "header"
+    op = doc["paths"]["/v1/me"]["get"]
+    assert {list(s)[0] for s in op["security"]} == {"bearerAuth", "xApiKey"}
+    assert not any(x["in"] == "header" and x["name"] in ("authorization", "x-api-key")
+                   for x in op.get("parameters", []))
+
+
+def test_form_body_and_real_examples():
+    e = entry("https://x.com/api/login", "POST", resp_body={"ok": True, "user": {"id": 7}})
+    e["request"]["postData"] = {"mimeType": "application/x-www-form-urlencoded", "text": "user=bob&remember=1"}
+    p = RestPlugin()
+    p.ingest([e])
+    op = p.openapi_by_host()["x.com"]["paths"]["/api/login"]["post"]
+    form = op["requestBody"]["content"]["application/x-www-form-urlencoded"]
+    assert set(form["schema"]["properties"]) == {"user", "remember"}
+    assert form["example"] == {"user": "bob", "remember": "1"}
+    assert op["responses"]["200"]["content"]["application/json"]["example"] == {"ok": True, "user": {"id": 7}}
+
+
+def test_long_examples_are_trimmed():
+    e = entry("https://x.com/api/list", resp_body={"items": [{"i": i} for i in range(50)]})
+    p = RestPlugin()
+    p.ingest([e])
+    ex = p.openapi_by_host()["x.com"]["paths"]["/api/list"]["get"]["responses"]["200"]["content"][
+        "application/json"]["example"]
+    assert len(ex["items"]) == 3
+
+
+def test_retemplate_only_when_paths_match():
+    p = RestPlugin()
+    p.ingest([entry("https://w.org/api/page/summary/API_(disambiguation)", resp_body={"t": "x"})])
+    old = "/api/page/summary/API_(disambiguation)"
+    assert not p.retemplate("w.org", "GET", old, "/api/page/other/{title}")
+    assert p.retemplate("w.org", "GET", old, "/api/page/summary/{title}")
+    assert "/api/page/summary/{title}" in p.openapi_by_host()["w.org"]["paths"]
+
+
+def test_apply_review_uses_path_template_and_graphql_descriptions():
+    rest = RestPlugin()
+    rest.ingest([entry("https://w.org/api/page/summary/Foo_Bar", resp_body={"t": "x"})])
+    gql = GraphQLPlugin(introspect=False)
+    result = {"rest": [{"host": "w.org", "method": "GET", "path": "/api/page/summary/Foo_Bar",
+                        "summary": "Resumo", "description": "d", "path_template": "/api/page/summary/{title}",
+                        "param_renames": []}],
+              "graphql": [{"endpoint": "https://a.com/gql", "operation": "Home", "description": "Página inicial"}],
+              "grouping_issues": []}
+    log = apply_review(rest, result, gql)
+    assert any("→ /api/page/summary/{title}" in line for line in log)
+    op = rest.openapi_by_host()["w.org"]["paths"]["/api/page/summary/{title}"]["get"]
+    assert op["summary"] == "Resumo"
+    assert gql.descriptions[("https://a.com/gql", "Home")] == "Página inicial"
+
+
+# ---------------------------------------------------------------- GraphQL por resposta
+
+def test_response_only_reconstruction_for_persisted_queries():
+    e = entry("https://a.com/gql", "POST",
+              req_body={"operationName": "DirectoryPage_Game", "variables": {"slug": "chess"},
+                        "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "abc"}}},
+              resp_body={"data": {"game": {"__typename": "Game", "id": "1", "name": "Chess",
+                                           "streams": {"edges": [{"node": {"__typename": "Stream",
+                                                                           "viewersCount": 10}}]}}}})
+    (op,) = extract_ops(e)
+    b = SchemaBuilder()
+    assert b.add_response_only(op)
+    sdl = b.to_sdl()
+    assert "game: Game  # ← resposta" in sdl
+    assert "type Game {" in sdl and "viewersCount: Int" in sdl
+
+
+def test_mutation_guess_by_operation_name():
+    e = entry("https://a.com/gql", "POST",
+              req_body={"operationName": "UpdateConsentMutation",
+                        "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "h"}}},
+              resp_body={"data": {"updateConsent": {"ok": True}}})
+    b = SchemaBuilder()
+    b.add_response_only(extract_ops(e)[0])
+    assert "type Mutation {" in b.to_sdl()
+
+
+# ---------------------------------------------------------------- CLI e validade
+
+def _write(tmp_path, name, entries):
+    p = tmp_path / name
+    p.write_text(json.dumps(har(entries)))
+    return str(p)
+
+
+def test_multiple_hars_share_secrets(tmp_path):
+    tok = "Zt0k3n99887766"
+    a = _write(tmp_path, "a.har", [entry("https://x.com/api/a", req_headers={"X-Session-Id": tok}, resp_body={"a": 1})])
+    b = _write(tmp_path, "b.har", [entry("https://x.com/api/b", resp_body={"echo": f"sess {tok}"})])
+    text = json.dumps(load_masked([a, b]))
+    assert tok not in text
+
+
+def test_generated_openapi_is_valid(tmp_path):
+    ents = _wiki_like() + [
+        entry("https://w.org/v1/items/1", req_headers={"Authorization": "Bearer abcdefgh1234"},
+              resp_body={"id": 1, "at": "2026-12-20T10:00:00Z", "tags": None}),
+        entry("https://w.org/v1/items/2", resp_body={"id": 2, "at": "2026-12-21T10:00:00Z", "tags": ["x"]}),
+        entry("https://w.org/v1/items/3", "POST", req_body={"name": "n"}, resp_body={"id": 3}, status=201),
+    ]
+    out = tmp_path / "out"
+    cli.analyze(_write(tmp_path, "w.har", ents), str(out), introspect=False, log=lambda *a: None)
+    validate(yaml.safe_load(open(out / "openapi-w.org.yaml")))
