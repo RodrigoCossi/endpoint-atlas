@@ -149,6 +149,8 @@ BROWSER_HEADERS = {
     "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user", "upgrade-insecure-requests",
     "cache-control", "pragma", "priority", "content-length", "dnt", "te", "if-none-match",
     "if-modified-since", "range",
+    # Cookies são gerenciados pelo navegador, não são parâmetro da API (e travariam o "Try it out").
+    "cookie",
 }
 
 

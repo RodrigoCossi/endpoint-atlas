@@ -117,7 +117,7 @@ def _entries():
         if i == 1:
             body["byline"] = None
         out.append(entry(f"https://api.site.com/v1/articles/{aid}?fields=all&ts={i}",
-                         req_headers={"x-app-version": "5.1", "user-agent": "UA", "Authorization": "***"},
+                         req_headers={"x-app-version": "5.1", "user-agent": "UA", "Authorization": "***", "Cookie": "***"},
                          resp_body=body))
     out.append(entry("https://api.site.com/v1/search", "POST",
                      req_body={"q": "ai", "page": 1}, resp_body={"hits": []}))
@@ -137,6 +137,7 @@ def test_rest_plugin_openapi(tmp_path):
     assert ("path", "articleId") in names and ("query", "fields") in names and ("query", "ts") in names
     assert ("header", "x-app-version") in names
     assert ("header", "user-agent") not in names
+    assert ("header", "cookie") not in names
     auth = next(x for x in op["parameters"] if x["name"] == "authorization")
     assert auth["example"] == "***"
     sch = op["responses"]["200"]["content"]["application/json"]["schema"]
