@@ -1,5 +1,5 @@
-"""Recursos de qualidade: formatos, enums, mapas, discriminadores, autenticação, formulários,
-exemplos reais, retemplating, GraphQL por resposta, vários HARs e validade do OpenAPI."""
+"""Quality features: formats, enums, maps, discriminators, authentication, forms,
+real examples, retemplating, GraphQL from responses, multiple HARs and OpenAPI validity."""
 import json
 import os
 import pytest
@@ -27,7 +27,7 @@ def test_string_formats():
 
 
 def test_format_dropped_when_samples_disagree():
-    s = js.infer_many(["2026-12-20", "ontem"])
+    s = js.infer_many(["2026-12-20", "yesterday"])
     assert "format" not in s
 
 
@@ -45,12 +45,12 @@ def test_map_by_id_becomes_additional_properties():
     obj = {str(1000 + i): {"name": f"n{i}", "score": i} for i in range(10)}
     s = js.infer_many([obj])
     assert "properties" not in s and s["additionalProperties"]["properties"]["score"]["type"] == "integer"
-    assert "Mapa indexado por ID" in s["description"]
+    assert "Map keyed by ID" in s["description"]
 
 
 def test_null_only_gets_description_and_no_internal_keys():
     s = js.infer_many([{"a": None}, {"a": None}])
-    assert "Sempre null" in s["properties"]["a"]["description"]
+    assert "Always null" in s["properties"]["a"]["description"]
     assert "x-n" not in json.dumps(s)
 
 
@@ -68,7 +68,7 @@ def _wiki_like():
 def test_discriminator_detection():
     assert find_discriminator([{"action": "a", "x": "1"}, {"action": "b"}]) == "action"
     assert find_discriminator([{"page": "1"}, {"page": "2"}]) is None
-    assert find_discriminator([{"action": "a"}, {"other": "b"}]) is None  # não está em todas
+    assert find_discriminator([{"action": "a"}, {"other": "b"}]) is None  # not present in all of them
 
 
 def test_discriminated_endpoint_documents_variants():
@@ -132,18 +132,18 @@ def test_apply_review_uses_path_template_and_graphql_descriptions():
     rest.ingest([entry("https://w.org/api/page/summary/Foo_Bar", resp_body={"t": "x"})])
     gql = GraphQLPlugin(introspect=False)
     result = {"rest": [{"host": "w.org", "method": "GET", "path": "/api/page/summary/Foo_Bar",
-                        "summary": "Resumo", "description": "d", "path_template": "/api/page/summary/{title}",
+                        "summary": "Summary", "description": "d", "path_template": "/api/page/summary/{title}",
                         "param_renames": []}],
-              "graphql": [{"endpoint": "https://a.com/gql", "operation": "Home", "description": "Página inicial"}],
+              "graphql": [{"endpoint": "https://a.com/gql", "operation": "Home", "description": "Home page"}],
               "grouping_issues": []}
     log = apply_review(rest, result, gql)
     assert any("→ /api/page/summary/{title}" in line for line in log)
     op = rest.openapi_by_host()["w.org"]["paths"]["/api/page/summary/{title}"]["get"]
-    assert op["summary"] == "Resumo"
-    assert gql.descriptions[("https://a.com/gql", "Home")] == "Página inicial"
+    assert op["summary"] == "Summary"
+    assert gql.descriptions[("https://a.com/gql", "Home")] == "Home page"
 
 
-# ---------------------------------------------------------------- GraphQL por resposta
+# ---------------------------------------------------------------- GraphQL from responses
 
 def test_response_only_reconstruction_for_persisted_queries():
     e = entry("https://a.com/gql", "POST",
@@ -156,7 +156,7 @@ def test_response_only_reconstruction_for_persisted_queries():
     b = SchemaBuilder()
     assert b.add_response_only(op)
     sdl = b.to_sdl()
-    assert "game: Game  # ← resposta" in sdl
+    assert "game: Game  # ← from response" in sdl
     assert "type Game {" in sdl and "viewersCount: Int" in sdl
 
 
@@ -170,7 +170,7 @@ def test_mutation_guess_by_operation_name():
     assert "type Mutation {" in b.to_sdl()
 
 
-# ---------------------------------------------------------------- CLI e validade
+# ---------------------------------------------------------------- CLI and validity
 
 def _write(tmp_path, name, entries):
     p = tmp_path / name
@@ -198,7 +198,7 @@ def test_generated_openapi_is_valid(tmp_path):
     validate(yaml.safe_load(open(out / "openapi-w.org.yaml")))
 
 
-# ---------------------------------------------------------------- componentes
+# ---------------------------------------------------------------- components
 
 def test_repeated_objects_become_components():
     from core.openapi import extract_components
@@ -215,7 +215,7 @@ def test_repeated_objects_become_components():
     art = doc["paths"]["/api/articles/{articleId}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
     assert art["properties"]["author"] == {"$ref": "#/components/schemas/Author"}
     assert art["properties"]["editor"] == {"$ref": "#/components/schemas/Author"}
-    # idempotente e sem efeito quando não há repetição
+    # idempotent and a no-op when nothing repeats
     single = {"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {}}
     assert extract_components(single) == single
 
@@ -249,14 +249,14 @@ def test_state_path_and_permissions(tmp_path, monkeypatch):
     assert os.stat(p).st_mode & 0o777 == 0o600
     assert session.load_state("www.example.com") == p
     with pytest.raises(FileNotFoundError):
-        session.load_state("nao-existe")
+        session.load_state("does-not-exist")
 
 
 def test_emails_are_not_copied_into_examples():
     from core.schema import infer_many, trim_example
     sch = infer_many([{"email": "ana.silva@corp.example"}])
     assert sch["properties"]["email"]["example"] == "user@example.com"
-    assert trim_example({"bio": "fale com ana@corp.example"}) == {"bio": "fale com user@example.com"}
+    assert trim_example({"bio": "contact ana@corp.example"}) == {"bio": "contact user@example.com"}
 
 
 def test_websocket_frames_masked_and_grouped(tmp_path):
@@ -290,7 +290,7 @@ def test_websocket_frames_masked_and_grouped(tmp_path):
     assert "nullable" not in json.dumps(doc) and "example\"" not in json.dumps(doc)
 
     assert find_type_key([{"jsonrpc": "2.0", "method": "a", "id": 1}, {"jsonrpc": "2.0", "method": "b"}]) == "method"
-    # campo com um valor diferente em cada mensagem é dado, não tipo
+    # a field with a different value in every message is data, not a type
     assert find_type_key([{"id": str(i), "kind": "x"} for i in range(10)]) == "kind"
     assert find_type_key([{"t": str(i)} for i in range(10)]) is None
 
@@ -337,15 +337,15 @@ def test_grpc_web_reconstructs_proto(tmp_path):
                _grpc_entry("/acme.v1.Users/Get", _varint(1 << 3) + _varint(8), resp, status="5")]
     g = GrpcWebPlugin()
     claimed = dispatch(entries, [g])
-    assert len(claimed["grpc-web"]) == 2   # passou mesmo sem ser JSON
+    assert len(claimed["grpc-web"]) == 2   # passed even though it is not JSON
     proto = g.to_proto("api.example.com")
     assert "package acme.v1;" in proto and "rpc Get (GetRequest) returns (GetResponse);" in proto
     assert "grpc-status 0×1, grpc-status 5×1" in proto
     assert "GetResponseField2 field_2 = 2;" in proto
     assert "repeated string field_3 = 3;" in proto
     assert "double field_4 = 4;" in proto
-    assert "bool field_2 = 2;" in proto            # só 0/1 vistos
-    assert "tok_ABCDEF0123456789xyz" not in proto  # cara de token: exemplo mascarado
+    assert "bool field_2 = 2;" in proto            # only 0/1 seen
+    assert "tok_ABCDEF0123456789xyz" not in proto  # looks like a token: example masked
 
     pytest.importorskip("grpc_tools")
     from grpc_tools import protoc
@@ -355,7 +355,7 @@ def test_grpc_web_reconstructs_proto(tmp_path):
 
 def test_short_text_is_not_mistaken_for_message():
     from plugins.grpcweb import classify_block
-    assert classify_block(b"hi", 0) == "string"          # também é protobuf válido por acaso
+    assert classify_block(b"hi", 0) == "string"          # also happens to be valid protobuf
     assert classify_block(_ld(1, b"Ana Silva"), 0) == "message"
     assert classify_block(b"\xff\xfe\x00", 0) == "bytes"
 
@@ -368,11 +368,11 @@ def test_lossy_har_body_is_not_decoded():
 
 
 def test_scrub_secret_after_backslash_keeps_valid_structure():
-    # Gravação real do Twitch: segredo logo depois de "\u0026" quebrava o JSON serializado.
+    # Real Twitch recording: a secret right after "\u0026" broke the serialized JSON.
     from core.har import scrub
-    e = {"response": {"content": {"text": 'a=1\\u0026tok_9988776655 fim'}}, "n": 1}
+    e = {"response": {"content": {"text": 'a=1\\u0026tok_9988776655 end'}}, "n": 1}
     out = scrub(e, {"u0026tok_9988776655", "tok_9988776655"})
-    assert out["response"]["content"]["text"] == "a=1\\***" + " fim"
+    assert out["response"]["content"]["text"] == "a=1\\***" + " end"
     assert out["n"] == 1
 
 
@@ -381,20 +381,20 @@ def test_explorer_novelty_collapses_sibling_paths():
     x = ExploreState("https://en.wikipedia.org/wiki/Main_Page")
     for t in ("Iliad", "Sappho", "Pindar"):
         x.add_request("GET", f"https://en.wikipedia.org/api/rest_v1/page/summary/{t}", "fetch")
-    x.add_request("GET", "https://ads.example.net/track", "fetch")      # fora do site: ignorado
-    x.add_request("GET", "https://en.wikipedia.org/static/a.png", "image")  # não é API
+    x.add_request("GET", "https://ads.example.net/track", "fetch")      # off-site: ignored
+    x.add_request("GET", "https://en.wikipedia.org/static/a.png", "image")  # not an API
     assert x.endpoints == ["GET en.wikipedia.org/api/rest_v1/page/summary/{…}"]
 
-    # validação das ações vale para qualquer executor (Playwright ou extensão)
+    # action validation applies to any executor (Playwright or extension)
     snap = x.filter({"url": "https://en.wikipedia.org/", "title": "t", "elements": [
         {"id": 0, "tag": "input", "type": "search", "text": "", "name": "search", "placeholder": "Search", "href": ""},
         {"id": 1, "tag": "button", "text": "Log out", "href": ""},
         {"id": 2, "tag": "a", "text": "Iliad", "href": "https://en.wikipedia.org/wiki/Iliad"},
-        {"id": 3, "tag": "a", "text": "Fora", "href": "https://example.org/"}]})
+        {"id": 3, "tag": "a", "text": "Outside", "href": "https://example.org/"}]})
     assert [e["id"] for e in snap["elements"]] == [0, 2]
-    assert x.check({"action": "click", "element": 1}).startswith("click recusado")
-    assert x.check({"action": "search", "element": 2, "text": "a"}).startswith("search recusado")
-    assert x.check({"action": "click", "element": 0}).startswith("click recusado")
+    assert x.check({"action": "click", "element": 1}).startswith("click refused")
+    assert x.check({"action": "search", "element": 2, "text": "a"}).startswith("search refused")
+    assert x.check({"action": "click", "element": 0}).startswith("click refused")
     assert x.check({"action": "search", "element": 0, "text": "Homer"}) is None
     assert x.check({"action": "rm -rf"}) is not None
 

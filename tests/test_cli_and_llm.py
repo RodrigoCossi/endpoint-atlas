@@ -33,7 +33,7 @@ def test_analyze_end_to_end(tmp_path):
     assert any(f.endswith("schema.partial.graphql") for f in files)
     doc = yaml.safe_load(open(out / "openapi-api.x.com.yaml"))
     assert "/v1/items/{itemId}" in doc["paths"]
-    # nenhum segredo vaza para nada gerado
+    # no secret leaks into any generated file
     for root, _, names in os.walk(out):
         for n in names:
             text = open(os.path.join(root, n)).read()
@@ -63,7 +63,7 @@ class _FakeClient:
 
 def test_review_request_shape_and_apply():
     result = {"rest": [{"host": "api.x.com", "method": "GET", "path": "/v1/items/{itemId}",
-                        "summary": "Item", "description": "Provavelmente um item.",
+                        "summary": "Item", "description": "Probably an item.",
                         "param_renames": [{"from": "itemId", "to": "itemNumber"},
                                           {"from": "x", "to": "bad name!"}]}],
                "graphql": [], "grouping_issues": []}

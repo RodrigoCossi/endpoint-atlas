@@ -1,21 +1,21 @@
-"""`apirev serve`: serviço local que recebe gravações da extensão e devolve o relatório.
+"""`apirev serve`: local service that receives recordings from the extension and returns the report.
 
-    POST /analyze?site=<url>&llm=0|1   corpo = HAR  → {"job": id}
-    GET  /jobs/<id>                    página de progresso (vira o relatório quando termina)
-    GET  /jobs/<id>.json               estado em JSON
-    GET  /reports/<id>/<arquivo>       arquivos gerados (report.html, openapi-*.yaml...)
+    POST /analyze?site=<url>&llm=0|1   body = HAR  → {"job": id}
+    GET  /jobs/<id>                    progress page (turns into the report when done)
+    GET  /jobs/<id>.json               state as JSON
+    GET  /reports/<id>/<file>          generated files (report.html, openapi-*.yaml...)
     GET  /status                       {"ok": true}
     POST /explore/start  {url, steps, goal}             → {session, snapshot_js}
-    POST /explore/step   {session, snapshot, requests, result} → próxima ação (já validada)
+    POST /explore/step   {session, snapshot, requests, result} → next action (already validated)
 
-O explorador da extensão ("Explorar com o Claude"): a extensão observa a aba do usuário e executa as
-ações; quem decide é o Claude, e quem aplica as regras de segurança é capture/llm_explorer.ExploreState,
-o mesmo código do `--explore` — a extensão só executa ações que passaram por aqui.
+The extension's explorer ("Explore with Claude"): the extension watches the user's tab and performs the
+actions; Claude decides, and the safety rules are enforced by capture/llm_explorer.ExploreState,
+the same code as `--explore` — the extension only performs actions that passed through here.
 
-Segurança: escuta só em 127.0.0.1. POST só sem Origin (programa local) ou com Origin de extensão
-(chrome-extension://); um site aberto no navegador não consegue mandar trabalho para cá. O Host
-precisa ser 127.0.0.1/localhost (contra DNS rebinding). O HAR recebido tem cookies: é gravado em
-~/.cache/apirev/captures com modo 600 e nunca dentro do repositório.
+Security: listens on 127.0.0.1 only. POST only without Origin (local program) or with an extension
+Origin (chrome-extension://); a site open in the browser cannot send work here. The Host
+must be 127.0.0.1/localhost (against DNS rebinding). The received HAR contains cookies: it is written to
+~/.cache/apirev/captures with mode 600 and never inside the repository.
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ MAX_EXPLORE_STEPS = 50
 
 
 def _slug(text: str) -> str:
-    return "".join(c if c.isalnum() or c in ".-" else "-" for c in text)[:60] or "captura"
+    return "".join(c if c.isalnum() or c in ".-" else "-" for c in text)[:60] or "capture"
 
 
 def run_job(job: dict, har_bytes: bytes):
@@ -54,17 +54,17 @@ def run_job(job: dict, har_bytes: bytes):
         with os.fdopen(fd, "wb") as f:
             f.write(har_bytes)
         domain = cli.base_domain(job["site"]) if job["site"] else None
-        job["log"].append(f"HAR recebido: {len(har_bytes) / 1e6:.1f} MB; domínio {domain or '(todos)'}")
+        job["log"].append(f"HAR received: {len(har_bytes) / 1e6:.1f} MB; domain {domain or '(all)'}")
         cli.analyze(job["har"], job["out"], introspect=True, llm=job["llm"],
                     log=lambda *a: job["log"].append(" ".join(map(str, a))), domain=domain)
         job["state"] = "done"
-    except Exception as e:  # noqa: BLE001 — o erro vai para a página do job
+    except Exception as e:  # noqa: BLE001 — the error goes to the job page
         job["state"] = "error"
         job["error"] = f"{type(e).__name__}: {e}"
     job["finished"] = time.time()
 
 
-PAGE = """<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 {refresh}<title>apirev · {title}</title>
 <style>
  body {{ margin:0; background:#0f172a; color:#e2e8f0; font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }}
@@ -115,17 +115,17 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, obj):
         self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
 
-    # ------------------------------------------------------------ rotas
+    # ------------------------------------------------------------ routes
 
     def do_OPTIONS(self):
         if not self._allowed_host() or not self._origin_ok():
-            return self._send(403, "origem não permitida")
+            return self._send(403, "origin not allowed")
         self._send(204, b"", extra={"access-control-allow-methods": "GET, POST",
                                     "access-control-allow-headers": "content-type"})
 
     def do_GET(self):
         if not self._allowed_host():
-            return self._send(403, "host não permitido")
+            return self._send(403, "host not allowed")
         path = urlparse(self.path).path
         if path == "/status":
             return self._json(200, {"ok": True, "app": "apirev", "jobs": len(JOBS)})
@@ -135,7 +135,7 @@ class Handler(BaseHTTPRequestHandler):
             jid = jid.removesuffix(".json")
             job = JOBS.get(jid)
             if not job:
-                return self._send(404, "job não encontrado")
+                return self._send(404, "job not found")
             if as_json:
                 return self._json(200, {k: job[k] for k in ("state", "site", "log", "error")} |
                                   {"report": f"/reports/{jid}/report.html" if job["state"] == "done" else None})
@@ -144,10 +144,10 @@ class Handler(BaseHTTPRequestHandler):
             running = job["state"] == "running"
             page = PAGE.format(
                 refresh='<meta http-equiv="refresh" content="1.5">' if running else "",
-                title=html.escape(f"Analisando {job['site_host']}…" if running else "A análise falhou"),
-                subtitle=html.escape("O relatório abre sozinho quando terminar." +
-                                     (" A revisão com o Claude leva um ou dois minutos." if job["llm"] else ""))
-                if running else "Veja o erro abaixo.",
+                title=html.escape(f"Analyzing {job['site_host']}…" if running else "The analysis failed"),
+                subtitle=html.escape("The report opens by itself when finished." +
+                                     (" The Claude review takes a minute or two." if job["llm"] else ""))
+                if running else "See the error below.",
                 bar='<div class="bar"><i></i></div>' if running else "",
                 error=f'<p class="err">{html.escape(job.get("error") or "")}</p>' if job.get("error") else "",
                 log=html.escape("\n".join(job["log"][-400:])) or "…",
@@ -156,11 +156,11 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/reports/"):
             parts = path.split("/", 3)
             if len(parts) < 4 or parts[2] not in JOBS:
-                return self._send(404, "não encontrado")
+                return self._send(404, "not found")
             base = os.path.realpath(JOBS[parts[2]]["out"])
             target = os.path.realpath(os.path.join(base, parts[3]))
             if not target.startswith(base + os.sep) or not os.path.isfile(target):
-                return self._send(404, "não encontrado")
+                return self._send(404, "not found")
             ctype = mimetypes.guess_type(target)[0] or "text/plain"
             if ctype.startswith("text/") or target.endswith((".yaml", ".graphql", ".proto", ".json")):
                 ctype = ("text/html" if target.endswith(".html") else "text/plain") + "; charset=utf-8"
@@ -170,14 +170,14 @@ class Handler(BaseHTTPRequestHandler):
             items = "".join(
                 f'<li><a href="/jobs/{jid}">{html.escape(j["site_host"])}</a> — {j["state"]}</li>'
                 for jid, j in sorted(JOBS.items(), key=lambda kv: -kv[1]["created"]))
-            return self._send(200, f"<h1>apirev serve</h1><ul>{items or '<li>nenhuma análise ainda</li>'}</ul>",
+            return self._send(200, f"<h1>apirev serve</h1><ul>{items or '<li>no analyses yet</li>'}</ul>",
                               "text/html; charset=utf-8")
-        return self._send(404, "não encontrado")
+        return self._send(404, "not found")
 
     def _read_json(self, limit=20 * 1024 * 1024):
         n = int(self.headers.get("content-length") or 0)
         if n <= 0 or n > limit:
-            raise ValueError("corpo vazio ou grande demais")
+            raise ValueError("body empty or too large")
         return json.loads(self.rfile.read(n))
 
     def _explore_start(self):
@@ -187,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
         start = str(body.get("url") or "")
         if not start.startswith(("http://", "https://")):
-            return self._send(400, "url inválida")
+            return self._send(400, "invalid url")
         steps = max(1, min(int(body.get("steps") or 15), MAX_EXPLORE_STEPS))
         robots = Robots(start, log=lambda *a: None)
         state = ExploreState(start, steps, str(body.get("goal") or "")[:200], robots.allowed,
@@ -201,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
         sess = EXPLORE.get(str(body.get("session")))
         if not sess:
-            return self._send(404, "sessão de exploração não encontrada")
+            return self._send(404, "exploration session not found")
         st = sess["state"]
         for r in body.get("requests") or []:
             st.add_request(str(r.get("method") or "GET"), str(r.get("url") or ""), str(r.get("type") or ""),
@@ -216,16 +216,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"action": "done", "reason": stop, "last": sess["last"], **stats()})
         snap = body.get("snapshot") or {}
         if not isinstance(snap.get("elements"), list):
-            return self._send(400, "snapshot inválido")
+            return self._send(400, "invalid snapshot")
         filtered = st.filter(snap)
         if not filtered["elements"]:
             sess["before"] = len(st.endpoints)
-            return self._json(200, {"action": "back", "reason": "nenhum elemento seguro nesta página",
+            return self._json(200, {"action": "back", "reason": "no safe element on this page",
                                     "last": sess.get("last"), **stats()})
         try:
             action = st.decide(st.describe(filtered))
         except Exception as exc:  # noqa: BLE001
-            return self._send(502, f"o Claude não respondeu: {exc}")
+            return self._send(502, f"Claude did not respond: {exc}")
         if action.get("action") == "done":
             return self._json(200, {"action": "done", "reason": action.get("reason", ""),
                                     "last": sess.get("last"), **stats()})
@@ -239,29 +239,29 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._allowed_host():
-            return self._send(403, "host não permitido")
+            return self._send(403, "host not allowed")
         if not self._origin_ok():
-            return self._send(403, "origem não permitida: só a extensão apirev recorder ou programas locais")
+            return self._send(403, "origin not allowed: only the apirev recorder extension or local programs")
         url = urlparse(self.path)
         if url.path in ("/explore/start", "/explore/step"):
             try:
                 return self._explore_start() if url.path == "/explore/start" else self._explore_step()
             except (ValueError, TypeError) as exc:
-                return self._send(400, f"pedido inválido: {exc}")
+                return self._send(400, f"invalid request: {exc}")
         if url.path != "/analyze":
-            return self._send(404, "não encontrado")
+            return self._send(404, "not found")
         n = int(self.headers.get("content-length") or 0)
         if n <= 0 or n > MAX_BODY:
-            return self._send(413, "HAR vazio ou grande demais")
+            return self._send(413, "HAR empty or too large")
         body = self.rfile.read(n)
         try:
             har = json.loads(body)
             assert isinstance(har.get("log", {}).get("entries"), list)
         except Exception:
-            return self._send(400, "o corpo não é um HAR")
+            return self._send(400, "the body is not a HAR")
         q = parse_qs(url.query)
         site = (q.get("site") or [""])[0]
-        host = urlparse(site).hostname or "captura"
+        host = urlparse(site).hostname or "capture"
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         jid = uuid.uuid4().hex[:10]
         name = f"{_slug(host)}-{stamp}"
@@ -273,13 +273,13 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(202, {"job": jid, "out": job["out"]})
 
 
-# Testes trocam por uma função roteirizada; None = o Claude de verdade.
+# Tests swap in a scripted function; None = the real Claude.
 EXPLORE_DECIDE = None
 
 
 def serve(port: int = PORT, log=print):
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    log(f"apirev serve em http://127.0.0.1:{port} — esperando gravações da extensão (Ctrl+C para sair)")
+    log(f"apirev serve on http://127.0.0.1:{port} — waiting for recordings from the extension (Ctrl+C to quit)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

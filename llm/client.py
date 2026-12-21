@@ -1,11 +1,11 @@
-"""Uma chamada ao Claude que devolve JSON num schema fixo, pelos dois caminhos:
+"""One Claude call that returns JSON in a fixed schema, through either path:
 
-- `call_api`: API paga (ANTHROPIC_API_KEY ou `ant auth login`), structured output +
-  `fallbacks: "default"` (beta server-side-fallback-2026-07-01) para recusas.
-- `call_claude_code`: assinatura do Claude Code via Claude Agent SDK, sem ferramentas
-  (`tools=[]`), sem settings/hooks da máquina (`setting_sources=[]`), em cwd temporário.
+- `call_api`: paid API (ANTHROPIC_API_KEY or `ant auth login`), structured output +
+  `fallbacks: "default"` (beta server-side-fallback-2026-07-01) for refusals.
+- `call_claude_code`: Claude Code subscription via the Claude Agent SDK, with no tools
+  (`tools=[]`), no machine settings/hooks (`setting_sources=[]`), in a temporary cwd.
 
-Usado pela revisão (llm/refine.py) e pelo explorador (capture/llm_explorer.py).
+Used by the review (llm/refine.py) and the explorer (capture/llm_explorer.py).
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ TOKEN_FILE = os.path.expanduser("~/.config/apirev/claude-oauth-token")
 
 
 def pick_backend(requested: str = "auto") -> str:
-    """auto → API paga se houver ANTHROPIC_API_KEY; senão a assinatura do Claude Code."""
+    """auto → paid API if ANTHROPIC_API_KEY is set; otherwise the Claude Code subscription."""
     if requested != "auto":
         return requested
     return "api" if os.environ.get("ANTHROPIC_API_KEY") else "claude-code"
@@ -51,9 +51,9 @@ def call_api(system: str, user: str, schema: dict, *, effort: str = "medium", ma
         messages=[{"role": "user", "content": user}],
     )
     if response.stop_reason == "refusal":
-        raise RuntimeError("o modelo recusou o pedido")
+        raise RuntimeError("the model refused the request")
     if response.stop_reason == "max_tokens":
-        raise RuntimeError("resposta cortada por max_tokens (entrada grande demais para uma chamada)")
+        raise RuntimeError("response cut off by max_tokens (input too large for one call)")
     text = next(b.text for b in response.content if b.type == "text")
     return json.loads(text)
 
@@ -65,8 +65,8 @@ def call_claude_code(system: str, user: str, schema: dict, *, effort: str = "med
     token = oauth_token()
     if not token:
         raise RuntimeError(
-            "sem token do Claude Code. Rode `claude setup-token` e salve o token em "
-            f"{TOKEN_FILE} (chmod 600) ou em CLAUDE_CODE_OAUTH_TOKEN."
+            "no Claude Code token. Run `claude setup-token` and save the token to "
+            f"{TOKEN_FILE} (chmod 600) or to CLAUDE_CODE_OAUTH_TOKEN."
         )
     env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
     env["CLAUDE_CODE_OAUTH_TOKEN"] = token
@@ -96,17 +96,17 @@ def call_claude_code(system: str, user: str, schema: dict, *, effort: str = "med
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     if msg is None:
-        raise RuntimeError("o Claude Code não devolveu resultado")
+        raise RuntimeError("Claude Code returned no result")
     if msg.is_error:
-        raise RuntimeError(f"o Claude Code falhou: {msg.subtype} {msg.errors or msg.result or ''}".strip())
+        raise RuntimeError(f"Claude Code failed: {msg.subtype} {msg.errors or msg.result or ''}".strip())
     if msg.structured_output is not None:
         return msg.structured_output
     return json.loads(msg.result)
 
 
 def _run_coro(factory):
-    """asyncio.run, mas funciona também dentro de quem já tem um event loop rodando nesta thread
-    (a API síncrona do Playwright tem um): nesse caso roda numa thread separada."""
+    """asyncio.run, but also works inside a caller that already has an event loop running in this thread
+    (Playwright's sync API has one): in that case it runs in a separate thread."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:

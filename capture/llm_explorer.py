@@ -1,19 +1,19 @@
-"""Explorador automático com LLM: o Claude escolhe, a cada passo, o que clicar para revelar
-endpoints de API ainda não vistos.
+"""Automatic LLM explorer: at each step Claude picks what to click to reveal API endpoints
+not seen yet.
 
-Cada passo:
-  1. observa a página: URL, título e uma lista numerada dos elementos interativos visíveis
-     (links do próprio site, botões, abas, campos de busca) — sem cookies, sem HTML;
-  2. manda ao Claude essa lista, o histórico (ação → quantos endpoints novos ela revelou) e os
-     endpoints já vistos;
-  3. o Claude devolve UMA ação num schema fixo (click, hover, search, scroll, back, done);
-  4. o código confere a ação contra as regras de segurança e executa com ritmo humano.
+Each step:
+  1. observes the page: URL, title and a numbered list of the visible interactive elements
+     (the site's own links, buttons, tabs, search fields) — no cookies, no HTML;
+  2. sends Claude that list, the history (action → how many new endpoints it revealed) and the
+     endpoints seen so far;
+  3. Claude returns ONE action in a fixed schema (click, hover, search, scroll, back, done);
+  4. the code checks the action against the safety rules and performs it at a human pace.
 
-Segurança fica no código, não só no prompt (o texto da página é de terceiros e pode trazer
-instruções): elementos com cara de login/logout, compra, pagamento, publicar, enviar, apagar,
-denunciar, configurações ou conta nem aparecem na lista; só campos de busca podem ser preenchidos;
-links para fora do domínio do site ou proibidos pelo robots.txt são recusados; abas novas são
-fechadas; se a página sair do domínio, volta.
+Safety lives in the code, not only in the prompt (page text comes from third parties and may carry
+instructions): elements that look like login/logout, buying, payment, publishing, sending, deleting,
+reporting, settings or account don't even appear in the list; only search fields may be filled;
+links outside the site's domain or disallowed by robots.txt are refused; new tabs are
+closed; if the page leaves the domain, it goes back.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ DENY_RE = re.compile(
 SEARCH_RE = re.compile(r"search|busca|pesquis|query|^q$|procur", re.I)
 API_TYPES = {"xhr", "fetch", "websocket", "eventsource"}
 MAX_ELEMENTS = 70
-STALE_LIMIT = 6   # passos seguidos sem endpoint novo → para
+STALE_LIMIT = 6   # consecutive steps without a new endpoint → stop
 
 SYSTEM = """You drive a real web browser to map a website's private API (the XHR/fetch/GraphQL/WebSocket
 calls its own JavaScript makes). Each turn you receive the current page (URL, title, a numbered list of
@@ -70,14 +70,14 @@ ACTION_SCHEMA = {
     "additionalProperties": False,
 }
 
-# Lista os elementos interativos visíveis, marca cada um com data-apirev-id e devolve só texto curto.
+# Lists the visible interactive elements, tags each with data-apirev-id and returns only short text.
 SNAPSHOT_JS = r"""
 ({max}) => {
   document.querySelectorAll('[data-apirev-id]').forEach(e => e.removeAttribute('data-apirev-id'));
   const sel = 'a[href], button, [role=button], [role=tab], [role=menuitem], [role=link], [role=option],' +
               '[role=switch], summary, [aria-expanded], input[type=search], input[type=text], input:not([type])';
-  // checkVisibility também pega conteúdo não renderizado (content-visibility, hidden=until-found,
-  // seções recolhidas), que tem caixa mas não recebe mouse.
+  // checkVisibility also catches unrendered content (content-visibility, hidden=until-found,
+  // collapsed sections), which has a box but doesn't receive the mouse.
   const vis = e => { const r = e.getBoundingClientRect();
     if (r.width <= 2 || r.height <= 2) return false;
     return e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
@@ -121,9 +121,9 @@ def in_site(url: str, domain: str) -> bool:
 
 def endpoint_key_raw(method: str, url: str, rtype: str, post_data: str | None = None,
                      content_type: str = "") -> str | None:
-    """Chave curta de um endpoint de API, para medir o que cada ação revelou.
+    """Short key for an API endpoint, to measure what each action revealed.
 
-    rtype no vocabulário do Playwright/CDP em minúsculas: xhr, fetch, websocket, eventsource...
+    rtype in lowercase Playwright/CDP vocabulary: xhr, fetch, websocket, eventsource...
     """
     rtype = (rtype or "").lower()
     if rtype not in API_TYPES and "grpc" not in (content_type or ""):
@@ -169,11 +169,11 @@ def is_search_field(el: dict) -> bool:
 
 
 class ExploreState:
-    """O "cérebro" do explorador, sem navegador: filtra a observação pelas regras de segurança, mede
-    endpoints novos, monta o prompt, pergunta ao Claude e valida a resposta.
+    """The explorer's "brain", without a browser: filters the observation by the safety rules, measures
+    new endpoints, builds the prompt, asks Claude and validates the answer.
 
-    Usado pelo explorador do Playwright (LLMExplorer, abaixo) e pela extensão do navegador, que
-    observa e clica na aba do usuário e consulta este estado pelo `apirev serve`.
+    Used by the Playwright explorer (LLMExplorer, below) and by the browser extension, which
+    observes and clicks in the user's tab and queries this state through `apirev serve`.
     """
 
     def __init__(self, start_url: str, max_steps: int = 20, goal: str = "", robots_allowed=None,
@@ -204,9 +204,9 @@ class ExploreState:
             self.endpoints.append(key)
 
     def _collapse(self, key: str) -> str:
-        """`GET …/page/summary/Iliad` e `…/summary/Sappho` são o mesmo endpoint: a partir do segundo
-        irmão que só muda no último segmento, conta como `…/summary/{…}` (senão cada passar de mouse
-        parece "endpoint novo" e o Claude gasta passos repetindo a mesma coisa)."""
+        """`GET …/page/summary/Iliad` and `…/summary/Sappho` are the same endpoint: from the second
+        sibling that differs only in the last segment, it counts as `…/summary/{…}` (otherwise every hover
+        looks like a "new endpoint" and Claude wastes steps repeating the same thing)."""
         if key.startswith(("GraphQL ", "WS ")) or "/" not in key:
             return key
         parent, _, last = key.rpartition("/")
@@ -217,14 +217,14 @@ class ExploreState:
         if len(siblings) < 2:
             return key
         merged = f"{parent}/{{…}}"
-        if merged not in self._seen:   # troca a chave antiga pela agrupada no histórico mostrado
+        if merged not in self._seen:   # replace the old key with the merged one in the shown history
             first = f"{parent}/{next(iter(siblings - {last}))}"
             self.endpoints = [merged if e == first else e for e in self.endpoints]
             self._seen.discard(first)
             self._seen.add(merged)
         return merged
 
-    # ------------------------------------------------------------ observação e decisão
+    # ------------------------------------------------------------ observation and decision
 
     def filter(self, snap: dict) -> dict:
         elements = []
@@ -271,36 +271,36 @@ class ExploreState:
         return ask_json(SYSTEM, prompt, ACTION_SCHEMA, backend=self.backend, effort="low", max_tokens=2000)
 
     def check(self, action: dict) -> str | None:
-        """Motivo da recusa, ou None se a ação pode ser executada. A regra vale para qualquer executor."""
+        """Reason for refusal, or None if the action may be performed. The rule applies to any executor."""
         kind = action.get("action")
         if kind not in ("click", "hover", "search", "scroll", "back", "done"):
-            return f"ação desconhecida {kind!r} recusada"
+            return f"unknown action {kind!r} refused"
         if kind in ("click", "hover", "search"):
             el = self.offered.get(action.get("element", -1))
             if el is None:
-                return f"{kind} recusado: elemento {action.get('element')} não está na lista"
+                return f"{kind} refused: element {action.get('element')} is not in the list"
             if kind == "search":
                 if not is_search_field(el):
-                    return f"search recusado: '{el['text'][:40]}' não é campo de busca"
+                    return f"search refused: '{el['text'][:40]}' is not a search field"
                 if not (action.get("text") or "").strip():
-                    return "search recusado: texto vazio"
+                    return "search refused: empty text"
             if kind == "click" and el["tag"] == "input" and el.get("type") not in ("checkbox", "radio", "button"):
-                return "click recusado: é um campo de texto; use search"   # checkbox abre menus (Wikipédia)
+                return "click refused: it is a text field; use search"   # checkboxes open menus (Wikipedia)
         return None
 
     def record(self, desc: str, new: int, reason: str = "") -> str | None:
-        """Anota o resultado de uma ação; devolve o motivo para parar, se houver."""
+        """Records an action's result; returns the reason to stop, if any."""
         self.history.append({"desc": desc, "new": new, "reason": reason})
         self.stale = 0 if new else self.stale + 1
         if self.stale >= STALE_LIMIT:
-            return f"{STALE_LIMIT} ações seguidas sem endpoint novo"
+            return f"{STALE_LIMIT} consecutive actions without a new endpoint"
         if len(self.history) >= self.max_steps:
-            return "limite de ações"
+            return "action limit reached"
         return None
 
 
 class LLMExplorer:
-    """Executor do Playwright: observa e age na página do navegador automatizado."""
+    """Playwright executor: observes and acts on the automated browser's page."""
 
     def __init__(self, explorer, decide=None, max_steps: int = 20, goal: str = "", log=print,
                  backend: str = "auto"):
@@ -318,7 +318,7 @@ class LLMExplorer:
         return self.state.endpoints
 
     def _close_popup(self, page):
-        # Abas novas tiram o foco da exploração; o que elas carregaram já ficou no HAR.
+        # New tabs pull focus from the exploration; whatever they loaded is already in the HAR.
         try:
             page.close()
         except Exception:
@@ -327,7 +327,7 @@ class LLMExplorer:
     def snapshot(self) -> dict:
         return self.state.filter(self.page.evaluate(SNAPSHOT_JS, {"max": MAX_ELEMENTS * 2}))
 
-    # ------------------------------------------------------------ ação
+    # ------------------------------------------------------------ action
 
     def _settle(self):
         try:
@@ -338,8 +338,8 @@ class LLMExplorer:
         pause(0.8, 1.8)
 
     def _locate(self, el: dict):
-        """O elemento marcado na observação; se a página o recriou nesse meio-tempo, acha de novo
-        pelo mesmo tipo, texto e link."""
+        """The element tagged during observation; if the page recreated it in the meantime, find it again
+        by the same tag, text and link."""
         loc = self.page.locator(f'[data-apirev-id="{el["id"]}"]').first
         if loc.count():
             return loc
@@ -347,7 +347,7 @@ class LLMExplorer:
         for f in fresh:
             if (f["tag"], f["text"], f["href"]) == (el["tag"], el["text"], el["href"]):
                 return self.page.locator(f'[data-apirev-id="{f["id"]}"]').first
-        raise LookupError("o elemento sumiu da página")
+        raise LookupError("the element disappeared from the page")
 
     def act(self, action: dict, snap: dict) -> str:
         kind = action["action"]
@@ -373,14 +373,14 @@ class LLMExplorer:
         if kind == "search":
             text = (action.get("text") or "").strip()[:60]
             loc.click(timeout=3000)
-            # Pelo teclado, no elemento com foco: vários sites trocam o <input> por outro ao clicar
-            # (a Wikipédia faz isso), e o elemento marcado deixa de existir.
+            # Via the keyboard, on the focused element: many sites swap the <input> for another on click
+            # (Wikipedia does), and the tagged element ceases to exist.
             kb = self.page.keyboard
             kb.press("Control+A")
             kb.press("Backspace")
             for ch in text:
                 kb.type(ch, delay=random.randint(60, 160))
-            self.page.wait_for_timeout(800)   # autocomplete costuma chamar a API enquanto digita
+            self.page.wait_for_timeout(800)   # autocomplete often calls the API while typing
             kb.press("Enter")
             self._settle()
             return f"search '{text}'"
@@ -388,34 +388,34 @@ class LLMExplorer:
         loc.click(timeout=4000)
         self._settle()
         if not in_site(self.page.url, self.state.domain):
-            self.log(f"  saiu do site ({urlparse(self.page.url).hostname}); voltando")
+            self.log(f"  left the site ({urlparse(self.page.url).hostname}); going back")
             self.page.go_back(wait_until="domcontentloaded")
             self._settle()
         self.x._check()
         target = urlparse(el["href"]).path if el["href"] else ""
         return f"click '{el['text'][:40]}'" + (f" ({target})" if target else "")
 
-    # ------------------------------------------------------------ laço
+    # ------------------------------------------------------------ loop
 
     def run(self) -> dict:
         st = self.state
         while len(st.history) < st.max_steps:
             snap = self.snapshot()
             if not snap["elements"]:
-                self.log("  nenhum elemento seguro na página; voltando")
+                self.log("  no safe element on the page; going back")
                 self.page.go_back(wait_until="domcontentloaded")
                 self._settle()
-                if st.record("back (página sem elementos seguros)", 0):
+                if st.record("back (page without safe elements)", 0):
                     break
                 continue
             try:
                 action = st.decide(st.describe(snap))
             except Exception as exc:
-                self.log(f"  o Claude não respondeu ({exc}); parando a exploração")
+                self.log(f"  Claude did not respond ({exc}); stopping the exploration")
                 break
             step = len(st.history) + 1
             if action["action"] == "done":
-                self.log(f"[{step}] fim: {action.get('reason', '')}")
+                self.log(f"[{step}] done: {action.get('reason', '')}")
                 break
             before = len(st.endpoints)
             try:
@@ -424,15 +424,15 @@ class LLMExplorer:
                 if type(exc).__name__ == "Blocked":
                     raise
                 first = str(exc).strip().splitlines()[0][:120] if str(exc).strip() else ""
-                desc = f"{action['action']} falhou ({type(exc).__name__}: {first})"
+                desc = f"{action['action']} failed ({type(exc).__name__}: {first})"
             new = len(st.endpoints) - before
             stop = st.record(desc, new, action.get("reason", ""))
             self.log(f"[{step}] {desc} → +{new} endpoints  · {action.get('reason', '')[:90]}")
             if stop:
-                if stop != "limite de ações":
-                    self.log(f"  {stop}; parando")
+                if stop != "action limit reached":
+                    self.log(f"  {stop}; stopping")
                 break
-        self.log(f"Exploração: {len(st.history)} ações, {len(st.endpoints)} endpoints distintos.")
+        self.log(f"Exploration: {len(st.history)} actions, {len(st.endpoints)} distinct endpoints.")
         return {"steps": len(st.history), "endpoints": list(st.endpoints)}
 
 

@@ -1,7 +1,7 @@
-"""Sessão logada: o usuário entra no site uma vez, à mão, e as capturas reaproveitam a sessão.
+"""Logged-in session: the user logs in to the site once, by hand, and captures reuse the session.
 
-O estado (cookies + localStorage do Playwright) fica em ~/.config/apirev/state/<nome>.json, modo 600,
-fora do repositório. Ele é credencial: nunca vai para HAR de saída sem máscara, nem para o LLM.
+The state (Playwright cookies + localStorage) lives in ~/.config/apirev/state/<name>.json, mode 600,
+outside the repository. It is a credential: it never goes into an output HAR unmasked, nor to the LLM.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ STATE_DIR = os.path.expanduser("~/.config/apirev/state")
 
 
 def state_path(name_or_path: str) -> str:
-    """Aceita um caminho (contém / ou termina em .json) ou um nome curto (ex.: wikipedia.org)."""
+    """Accepts a path (contains / or ends in .json) or a short name (e.g. wikipedia.org)."""
     if os.sep in name_or_path or name_or_path.endswith(".json"):
         return os.path.expanduser(name_or_path)
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", name_or_path)
@@ -23,7 +23,7 @@ def state_path(name_or_path: str) -> str:
 
 def write_state(state: dict, path: str) -> str:
     os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
-    # Cria já com 600 para não haver janela em que o arquivo fique legível por outros.
+    # Create it with 600 right away so there is no window where others can read the file.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(state, f)
@@ -34,12 +34,12 @@ def write_state(state: dict, path: str) -> str:
 def load_state(name_or_path: str) -> str:
     path = state_path(name_or_path)
     if not os.path.exists(path):
-        raise FileNotFoundError(f"sessão não encontrada: {path} (rode 'apirev login' antes)")
+        raise FileNotFoundError(f"session not found: {path} (run 'apirev login' first)")
     return path
 
 
 def login(url: str, name: str, log=print, timeout_min: float = 15) -> str:
-    """Abre o navegador com janela; o usuário faz login e fecha a janela; a sessão é salva."""
+    """Opens a visible browser; the user logs in and closes the window; the session is saved."""
     from playwright.sync_api import sync_playwright
 
     path = state_path(name)
@@ -48,26 +48,26 @@ def login(url: str, name: str, log=print, timeout_min: float = 15) -> str:
         context = browser.new_context(viewport={"width": 1366, "height": 900})
         page = context.new_page()
         page.goto(url, wait_until="domcontentloaded")
-        log("Faça o login na janela do navegador. Quando terminar, feche a aba (ou a janela).")
+        log("Log in in the browser window. When done, close the tab (or the window).")
         deadline = time.time() + timeout_min * 60
         state = None
         try:
-            # Guarda o estado a cada segundo: se o usuário fechar a janela inteira, o contexto
-            # morre junto e não dá mais para pedir o estado no fim.
+            # Save the state every second: if the user closes the whole window, the context
+            # dies with it and the state can no longer be requested at the end.
             while time.time() < deadline and context.pages:
                 state = context.storage_state()
                 context.pages[0].wait_for_timeout(1000)
             state = context.storage_state()
         except Exception:
-            pass  # janela fechada no meio da espera: fica o último estado lido
+            pass  # window closed while waiting: keep the last state read
         if time.time() >= deadline:
-            log(f"Tempo esgotado ({timeout_min:g} min); salvando o que houver.")
+            log(f"Timed out ({timeout_min:g} min); saving whatever is there.")
         try:
             browser.close()
         except Exception:
             pass
     if not state:
-        raise RuntimeError("não deu para ler a sessão do navegador")
+        raise RuntimeError("could not read the session from the browser")
     write_state(state, path)
-    log(f"Sessão salva em {path} ({len(state.get('cookies', []))} cookies, modo 600).")
+    log(f"Session saved to {path} ({len(state.get('cookies', []))} cookies, mode 600).")
     return path

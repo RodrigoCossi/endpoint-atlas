@@ -1,4 +1,4 @@
-"""Construtores de entradas HAR sintéticas (nada aqui veio de captura real)."""
+"""Builders for synthetic HAR entries (nothing here came from a real capture)."""
 import base64
 import json
 from urllib.parse import parse_qsl, urlparse

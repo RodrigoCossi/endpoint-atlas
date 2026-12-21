@@ -29,8 +29,8 @@ async function refresh() {
   const st = await send("status");
   $("server").classList.toggle("on", !!st.server);
   $("server").classList.toggle("off", !st.server);
-  $("server").title = st.server ? "apirev serve está rodando em 127.0.0.1:8765"
-                                : "apirev serve desligado: rode bin/apirev serve";
+  $("server").title = st.server ? "apirev serve is running on 127.0.0.1:8765"
+                                : "apirev serve is off: run bin/apirev serve";
   if (st.state === "recording") {
     show("recording");
     $("recSite").textContent = st.site;
@@ -43,7 +43,7 @@ async function refresh() {
     $("exploreBtn").disabled = !st.server;
     $("exServerHint").hidden = !!st.server;
     if (running) {
-      $("exTitle").textContent = ex.thinking ? "Claude pensando…" : "Claude explorando";
+      $("exTitle").textContent = ex.thinking ? "Claude thinking…" : "Claude exploring";
       $("exStep").textContent = `${ex.step}/${ex.steps}`;
       $("exDesc").textContent = ex.desc || "—";
       $("exReason").textContent = ex.reason || "";
@@ -51,9 +51,9 @@ async function refresh() {
     }
     $("exDone").hidden = !(ex && !running && ex.finished && !ex.error);
     if (ex && !running && ex.finished) {
-      $("exDone").textContent = `Exploração terminou (${ex.finished}): ${ex.step} ações, ${ex.endpoints} endpoints distintos.`;
+      $("exDone").textContent = `Exploration finished (${ex.finished}): ${ex.step} actions, ${ex.endpoints} distinct endpoints.`;
     }
-    error("exError", ex?.error ? `Exploração parou: ${ex.error}` : "");
+    error("exError", ex?.error ? `Exploration stopped: ${ex.error}` : "");
   } else if (st.state === "stopped") {
     show("stopped");
     $("doneSite").textContent = st.site;
@@ -105,9 +105,9 @@ $("downloadBtn").onclick = async () => {
 $("sendBtn").onclick = async () => {
   error("stoppedError", "");
   $("sendBtn").disabled = true;
-  $("sendBtn").lastChild.textContent = "Enviando…";
+  $("sendBtn").lastChild.textContent = "Sending…";
   const r = await send("send", { options: { llm: $("optLlm").checked } });
-  $("sendBtn").lastChild.textContent = "Analisar no apirev";
+  $("sendBtn").lastChild.textContent = "Analyze in apirev";
   $("sendBtn").disabled = false;
   if (!r.ok) error("stoppedError", r.error);
 };

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "apirev recorder",
   "version": "0.1.0",
-  "description": "Grava as chamadas de API enquanto você navega (REST, GraphQL, WebSocket, gRPC-web) e manda para o apirev.",
+  "description": "Records API calls while you browse (REST, GraphQL, WebSocket, gRPC-web) and sends them to apirev.",
   "permissions": ["debugger", "tabs", "storage"],
   "host_permissions": ["http://127.0.0.1:8765/*"],
   "background": { "service_worker": "background.js", "type": "module" },

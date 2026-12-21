@@ -1,5 +1,5 @@
-"""A extensão apirev recorder de verdade, carregada no Chromium, gravando o site de demonstração;
-e o `apirev serve` recebendo o HAR dela."""
+"""The real apirev recorder extension, loaded into Chromium, recording the demo site;
+and `apirev serve` receiving its HAR."""
 import json
 import os
 import threading
@@ -34,7 +34,7 @@ def record_with_extension(tmp_path, url):
                                      .find(t => (t.url || '').startsWith({json.dumps(url)})).id""")
             st = sw.evaluate(f"apirev.start({tab_id}, {{reload: true}})")
             assert st["state"] == "recording"
-            page.wait_for_timeout(2500)          # recarga: REST, GraphQL, gRPC-web, WebSocket
+            page.wait_for_timeout(2500)          # reload: REST, GraphQL, gRPC-web, WebSocket
             page.goto(url + "/story/202")
             page.wait_for_timeout(2500)
             st = sw.evaluate("apirev.stop()")
@@ -60,9 +60,9 @@ def test_extension_records_everything(tmp_path):
     ws = [e for e in entries if e.get("_resourceType") == "websocket"]
     assert ws and any(m["type"] == "send" for m in ws[0]["_webSocketMessages"])
     grpc = next(e for e in entries if "/grpc/" in e["request"]["url"])
-    assert grpc["request"]["postData"]["_encoding"] == "base64"   # bytes binários preservados
+    assert grpc["request"]["postData"]["_encoding"] == "base64"   # binary bytes preserved
     me = next(e for e in entries if e["request"]["url"].endswith("/api/v1/me"))
-    assert me["response"]["status"] == 401                         # sem sessão: correto
+    assert me["response"]["status"] == 401                         # no session: correct
 
     out = tmp_path / "out"
     res = cli.analyze(str(har), str(out), introspect=False, log=lambda *a: None, domain="127.0.0.1")
@@ -73,7 +73,7 @@ def test_extension_records_everything(tmp_path):
     asyncapi = yaml.safe_load(open(out / "asyncapi-127.0.0.1.yaml"))
     assert {"ListenSent", "PingSent", "Message", "Pong"} <= set(asyncapi["components"]["messages"])
     proto = open(out / "grpc-127.0.0.1.proto").read()
-    assert "int64 field_3 = 3;  // ex: 300" in proto
+    assert "int64 field_3 = 3;  // e.g. 300" in proto
     for secret in ("tok_ABC123456789", "tok_WS987654321", "wstok_55554444333", "st_11112222333"):
         for w in res["written"]:
             assert secret not in open(w, errors="replace").read(), (secret, w)
@@ -128,13 +128,13 @@ def test_serve_analyzes_and_rejects_websites(server, tmp_path):
 
     cap = next((tmp_path / "captures").iterdir())
     assert oct(cap.stat().st_mode & 0o777) == "0o600"
-    # nada fora da pasta do job
+    # nothing outside the job folder
     with pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(f"{server}/reports/{job}/../../etc/passwd")
 
 
 def test_extension_explore_button(tmp_path, monkeypatch):
-    """Botão "Explorar com o Claude": a extensão observa e clica na aba; o serve decide e valida."""
+    """"Explore with Claude" button: the extension observes and clicks in the tab; serve decides and validates."""
     import re as _re
     import socket
     from playwright.sync_api import sync_playwright
@@ -143,7 +143,7 @@ def test_extension_explore_button(tmp_path, monkeypatch):
 
     with socket.socket() as s:
         if s.connect_ex(("127.0.0.1", serve.PORT)) == 0:
-            pytest.skip("porta 8765 ocupada (apirev serve rodando?)")
+            pytest.skip("port 8765 in use (apirev serve running?)")
 
     prompts = []
 
@@ -152,11 +152,11 @@ def test_extension_explore_button(tmp_path, monkeypatch):
         return int(m.group(1)) if m else -1
 
     script = [
-        lambda p: {"action": "search", "element": find(p, "Search stories"), "text": "climate", "reason": "busca"},
-        lambda p: {"action": "click", "element": 999, "text": "", "reason": "inexistente"},
-        lambda p: {"action": "click", "element": find(p, "Show More"), "text": "", "reason": "mais"},
-        lambda p: {"action": "click", "element": find(p, "b"), "text": "", "reason": "detalhe"},
-        lambda p: {"action": "done", "element": -1, "text": "", "reason": "fim do roteiro"},
+        lambda p: {"action": "search", "element": find(p, "Search stories"), "text": "climate", "reason": "search"},
+        lambda p: {"action": "click", "element": 999, "text": "", "reason": "nonexistent"},
+        lambda p: {"action": "click", "element": find(p, "Show More"), "text": "", "reason": "more"},
+        lambda p: {"action": "click", "element": find(p, "b"), "text": "", "reason": "detail"},
+        lambda p: {"action": "done", "element": -1, "text": "", "reason": "end of script"},
     ]
 
     def decide(prompt):
@@ -188,7 +188,7 @@ def test_extension_explore_button(tmp_path, monkeypatch):
                     if not st["explore"]["running"]:
                         break
                     time.sleep(0.5)
-                assert st["explore"]["finished"] == "fim do roteiro", st["explore"]
+                assert st["explore"]["finished"] == "end of script", st["explore"]
                 assert not st["explore"]["error"]
                 sw.evaluate("apirev.stop()")
                 har = json.loads(sw.evaluate("apirev.harText()"))
@@ -206,6 +206,6 @@ def test_extension_explore_button(tmp_path, monkeypatch):
     assert "/api/v1/danger" not in Demo.visited and "/logout" not in Demo.visited
     for banned in ("Delete account", "Log out", "example.org"):
         assert banned not in prompts[0]
-    # a recusa do id 999 e o resultado da busca aparecem no histórico mandado ao "Claude"
-    assert "recusado: elemento 999" in prompts[2]
+    # the refusal of id 999 and the search result appear in the history sent to "Claude"
+    assert "refused: element 999" in prompts[2]
     assert _re.search(r"search 'climate' → [1-9] new", prompts[-1]), prompts[-1]

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <link rel="stylesheet" href="popup.css">
@@ -7,7 +7,7 @@
 <body>
   <header>
     <div class="brand"><img src="icons/32.png" alt=""><span>apirev <b>recorder</b></span></div>
-    <div id="server" class="server off" title="Serviço local que analisa a gravação">
+    <div id="server" class="server off" title="Local service that analyzes the recording">
       <i></i><span>apirev serve</span>
     </div>
   </header>
@@ -15,65 +15,65 @@
   <main>
     <section id="idle" hidden>
       <p class="site" id="tabSite">—</p>
-      <p class="lead">Navegue normalmente: tudo o que a página conversar com o servidor é gravado.</p>
-      <button id="startBtn" class="primary rec"><i></i>Gravar esta aba</button>
-      <label class="opt"><input type="checkbox" id="optReload" checked> Recarregar a página ao começar</label>
-      <label class="opt"><input type="checkbox" id="optFollow" checked> Incluir abas abertas a partir dela</label>
+      <p class="lead">Browse normally: everything the page exchanges with the server is recorded.</p>
+      <button id="startBtn" class="primary rec"><i></i>Record this tab</button>
+      <label class="opt"><input type="checkbox" id="optReload" checked> Reload the page on start</label>
+      <label class="opt"><input type="checkbox" id="optFollow" checked> Include tabs opened from it</label>
       <p class="error" id="idleError" hidden></p>
     </section>
 
     <section id="recording" hidden>
-      <div class="live"><i class="pulse"></i><span>Gravando <b id="recSite"></b></span><time id="clock">00:00</time></div>
+      <div class="live"><i class="pulse"></i><span>Recording <b id="recSite"></b></span><time id="clock">00:00</time></div>
       <div class="stats">
-        <div><b id="sReq">0</b><span>requisições</span></div>
-        <div><b id="sApi">0</b><span>chamadas de API</span></div>
-        <div><b id="sWs">0</b><span>mensagens WS</span></div>
+        <div><b id="sReq">0</b><span>requests</span></div>
+        <div><b id="sApi">0</b><span>API calls</span></div>
+        <div><b id="sWs">0</b><span>WS messages</span></div>
         <div><b id="sHosts">0</b><span>hosts</span></div>
       </div>
       <div class="explore" id="exploreIdle">
-        <div class="ex-head"><i class="spark"></i><b>Explorar com o Claude</b></div>
-        <p class="ex-lead">Ele clica na sua aba procurando endpoints que ainda não apareceram. Nada de login,
-          compra, postar ou apagar; só busca é digitada.</p>
+        <div class="ex-head"><i class="spark"></i><b>Explore with Claude</b></div>
+        <p class="ex-lead">It clicks around your tab looking for endpoints that haven't shown up yet. No login,
+          buying, posting or deleting; only searches are typed.</p>
         <div class="ex-row">
-          <label>Ações <input type="number" id="exSteps" min="1" max="50" value="15"></label>
-          <input type="text" id="exGoal" placeholder="Foco (opcional)" title="Ex.: busca e páginas de vídeo">
+          <label>Actions <input type="number" id="exSteps" min="1" max="50" value="15"></label>
+          <input type="text" id="exGoal" placeholder="Focus (optional)" title="E.g.: search and video pages">
         </div>
-        <button id="exploreBtn" class="primary claude"><i class="spark"></i>Explorar com o Claude</button>
-        <p class="hint" id="exServerHint" hidden>Precisa do <code>bin/apirev serve</code> rodando.</p>
+        <button id="exploreBtn" class="primary claude"><i class="spark"></i>Explore with Claude</button>
+        <p class="hint" id="exServerHint" hidden>Needs <code>bin/apirev serve</code> running.</p>
       </div>
       <div class="explore running" id="exploreRun" hidden>
-        <div class="ex-head"><i class="spin"></i><b id="exTitle">Claude explorando</b><span id="exStep"></span></div>
+        <div class="ex-head"><i class="spin"></i><b id="exTitle">Claude exploring</b><span id="exStep"></span></div>
         <p class="ex-action" id="exDesc">—</p>
         <p class="ex-reason" id="exReason"></p>
-        <div class="ex-foot"><span><b id="exEndpoints">0</b> endpoints distintos</span>
-          <button id="exStopBtn" class="ghost small">Parar exploração</button></div>
-        <p class="hint">Não mexa nesta aba enquanto ele explora.</p>
+        <div class="ex-foot"><span><b id="exEndpoints">0</b> distinct endpoints</span>
+          <button id="exStopBtn" class="ghost small">Stop exploring</button></div>
+        <p class="hint">Don't touch this tab while it explores.</p>
       </div>
       <p class="ex-done" id="exDone" hidden></p>
       <p class="error" id="exError" hidden></p>
-      <button id="stopBtn" class="primary stop"><i></i>Parar gravação</button>
+      <button id="stopBtn" class="primary stop"><i></i>Stop recording</button>
     </section>
 
     <section id="stopped" hidden>
-      <div class="done"><span>Gravação de <b id="doneSite"></b></span><time id="doneTime"></time></div>
+      <div class="done"><span>Recording of <b id="doneSite"></b></span><time id="doneTime"></time></div>
       <div class="stats">
-        <div><b id="dReq">0</b><span>requisições</span></div>
-        <div><b id="dApi">0</b><span>chamadas de API</span></div>
-        <div><b id="dWs">0</b><span>mensagens WS</span></div>
+        <div><b id="dReq">0</b><span>requests</span></div>
+        <div><b id="dApi">0</b><span>API calls</span></div>
+        <div><b id="dWs">0</b><span>WS messages</span></div>
         <div><b id="dHosts">0</b><span>hosts</span></div>
       </div>
-      <button id="sendBtn" class="primary"><i class="spark"></i>Analisar no apirev</button>
-      <label class="opt"><input type="checkbox" id="optLlm"> Revisão com o Claude (nomes e descrições)</label>
-      <p class="hint" id="serverHint" hidden>Para analisar daqui, rode no terminal: <code>bin/apirev serve</code></p>
+      <button id="sendBtn" class="primary"><i class="spark"></i>Analyze in apirev</button>
+      <label class="opt"><input type="checkbox" id="optLlm"> Review with Claude (names and descriptions)</label>
+      <p class="hint" id="serverHint" hidden>To analyze from here, run in a terminal: <code>bin/apirev serve</code></p>
       <div class="row">
-        <button id="downloadBtn" class="ghost">Baixar HAR</button>
-        <button id="discardBtn" class="ghost danger">Descartar</button>
+        <button id="downloadBtn" class="ghost">Download HAR</button>
+        <button id="discardBtn" class="ghost danger">Discard</button>
       </div>
       <p class="error" id="stoppedError" hidden></p>
     </section>
   </main>
 
-  <footer>O HAR contém seus cookies. O apirev os mascara na análise; não compartilhe o arquivo.</footer>
+  <footer>The HAR contains your cookies. apirev masks them in the analysis; don't share the file.</footer>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

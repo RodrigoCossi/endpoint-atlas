@@ -1,5 +1,5 @@
-"""Site de demonstração para o teste de integração: uma página cujo JavaScript chama uma API REST
-e uma GraphQL, com links para matérias, um botão "Show More" e um robots.txt que proíbe /secret."""
+"""Demo site for the integration test: a page whose JavaScript calls a REST API
+and a GraphQL one, with links to articles, a "Show More" button and a robots.txt that disallows /secret."""
 import base64
 import hashlib
 import json
@@ -24,7 +24,7 @@ fetch('/graphql', {method:'POST', headers:{'content-type':'application/json'},
 fetch('/graphql', {method:'POST', headers:{'content-type':'application/json'},
   body: JSON.stringify({operationName:'Trending', variables:{}, extensions:{persistedQuery:{version:1, sha256Hash:'deadbeef'}}})});
 fetch('/api/v1/me');
-// gRPC-web: GetStory(field_1 = 101, field_2 = "en"), protobuf montado à mão
+// gRPC-web: GetStory(field_1 = 101, field_2 = "en"), hand-assembled protobuf
 const req = new Uint8Array([0x08, 101, 0x12, 2, 0x65, 0x6e, 0x18, 0xAC, 0x02, 0x22, 2, 0xff, 0xfe]);
 const framed = new Uint8Array(5 + req.length); framed[4] = req.length; framed.set(req, 5);
 fetch('/grpc/demo.v1.StoryService/GetStory', {method: 'POST', body: framed,
@@ -49,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _websocket(self):
-        """WebSocket mínimo (RFC 6455) no estilo PubSub: responde LISTEN, PING e manda uma MESSAGE."""
+        """Minimal WebSocket (RFC 6455), PubSub style: answers LISTEN, PING and sends a MESSAGE."""
         key = self.headers["sec-websocket-key"]
         accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode())
                                   .digest()).decode()
@@ -97,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
             body = {"id": sid, "title": f"t{sid}", "published": "2026-12-20T10:00:00Z", "byline": None}
             return self._send(json.dumps(body).encode(), "application/json")
         if p == "/api/v1/me":
-            # Só responde com a conta se a sessão (cookie sid) veio junto: simula um site logado.
+            # Only returns the account if the session (cookie sid) came along: simulates a logged-in site.
             if "sid=sess_XYZ98765432" not in (self.headers.get("cookie") or ""):
                 return self._send(b'{"error": "login required"}', "application/json", 401)
             body = {"name": "Ana Silva", "email": "ana.silva@corp.example", "plan": "pro"}
@@ -110,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(PAGE.encode(), "text/html")
 
     def _grpc(self, raw: bytes):
-        """gRPC-web: devolve uma Story em protobuf (id, título, autor aninhado, tags repetidas, nota double)."""
+        """gRPC-web: returns a Story in protobuf (id, title, nested author, repeated tags, double score)."""
         def varint(n):
             out = b""
             while True:
@@ -148,7 +148,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve():
-    """Sobe numa porta livre em 127.0.0.1; devolve (url, server)."""
+    """Starts on a free port on 127.0.0.1; returns (url, server)."""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{srv.server_address[1]}", srv

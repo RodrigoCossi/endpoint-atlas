@@ -15,7 +15,7 @@ from plugins.graphql import (
 )
 from tests.fixtures.builders import entry
 
-# ---------------------------------------------------------------- detecção
+# ---------------------------------------------------------------- detection
 
 
 def test_detect_by_url():
@@ -57,7 +57,7 @@ def test_batched_operations():
 
 def test_parser_full_features():
     doc = parse('''
-      # comentário
+      # comment
       query Search($q: String!, $first: Int = 10, $ids: [ID!]) @cached {
         search(query: $q, first: $first, filter: {kind: ARTICLE, tags: ["a", "b"]}) {
           total: totalCount
@@ -82,7 +82,7 @@ def test_parser_shorthand_and_block_string():
     assert doc.operations[0].selections[0].name == "a"
 
 
-# ---------------------------------------------------------------- reconstrução
+# ---------------------------------------------------------------- reconstruction
 
 
 def _op(query, data, name=None, variables=None):
@@ -146,13 +146,13 @@ def test_reconstruct_without_response_data_keeps_selection():
     assert "me: Me" in sdl and "type Me {\n  name: Unknown\n}" in sdl
 
 
-# ---------------------------------------------------------------- introspecção
+# ---------------------------------------------------------------- introspection
 
 INTRO = {"data": {"__schema": {
     "queryType": {"name": "Query"}, "mutationType": None, "subscriptionType": None,
     "types": [
         {"kind": "OBJECT", "name": "Query", "description": None, "interfaces": [],
-         "fields": [{"name": "article", "description": "Uma matéria",
+         "fields": [{"name": "article", "description": "An article",
                      "args": [{"name": "id", "type": {"kind": "NON_NULL", "name": None,
                                                       "ofType": {"kind": "SCALAR", "name": "ID", "ofType": None}},
                                "defaultValue": None, "description": None}],
@@ -181,7 +181,7 @@ INTRO = {"data": {"__schema": {
 
 def test_introspection_to_sdl():
     sdl = introspection_to_sdl(INTRO)
-    assert '"""Uma matéria"""' in sdl
+    assert '"""An article"""' in sdl
     assert "article(id: ID!): Article" in sdl
     assert "type Article implements Node {" in sdl
     assert '  tags: [String] @deprecated(reason: "use topics")' in sdl
@@ -220,7 +220,7 @@ def test_try_introspection_network_error():
     assert try_introspection("https://a.com/graphql", {}, boom) is None
 
 
-# ---------------------------------------------------------------- plugin ponta a ponta
+# ---------------------------------------------------------------- plugin end to end
 
 
 def test_plugin_partial_schema_and_persisted(tmp_path):
@@ -232,7 +232,7 @@ def test_plugin_partial_schema_and_persisted(tmp_path):
               req_body={"operationName": "B", "variables": {"id": 7},
                         "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "h1"}}},
               resp_body={"data": {"thing": {"n": 1}}}),
-        # APQ: o mesmo hash depois chega com o texto
+        # APQ: the same hash later arrives with the query text
         entry("https://a.com/graphql", "POST",
               req_body={"operationName": "C", "query": "query C { c }",
                         "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "h2"}}},
@@ -247,8 +247,8 @@ def test_plugin_partial_schema_and_persisted(tmp_path):
     names = {os.path.basename(w) for w in written}
     assert names == {"schema.partial.graphql", "operations.json", "persisted_queries.json"}
     sdl = open(next(w for w in written if w.endswith(".graphql"))).read()
-    assert "introspecção recusada" in sdl and "home: Home" in sdl and "c: Int" in sdl
-    # scalar Unknown, quando existe, vem logo após o cabeçalho, nunca dentro de um tipo
+    assert "introspection refused" in sdl and "home: Home" in sdl and "c: Int" in sdl
+    # scalar Unknown, when present, comes right after the header, never inside a type
     body = SchemaBuilder()
     body.add(_op("{ a { b } }", {"a": {"b": None}}))
     out = body.to_sdl("# h1\n# h2")
@@ -272,6 +272,6 @@ def test_plugin_uses_introspection_when_available(tmp_path):
 
 def test_plugin_no_introspect_flag_makes_no_request():
     def fail(*a):
-        raise AssertionError("não devia chamar")
+        raise AssertionError("should not be called")
     p = GraphQLPlugin(introspect=False, post=fail)
     p.ingest([entry("https://a.com/graphql", "POST", req_body={"query": "{ a }"}, resp_body={"data": {"a": 1}})])

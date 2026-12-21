@@ -1,6 +1,6 @@
-"""Captura genérica: navega por qualquer URL seguindo um roteiro de ações e grava um HAR.
+"""Generic capture: browses any URL following an action profile and records a HAR.
 
-Generaliza o nyt_capture.py. O roteiro é uma lista de passos (YAML), por exemplo:
+Generalizes nyt_capture.py. The profile is a list of steps (YAML), for example:
 
     start: https://www.nytimes.com
     vars: {query: artificial intelligence}
@@ -15,9 +15,9 @@ Generaliza o nyt_capture.py. O roteiro é uma lista de passos (YAML), por exempl
       - hover_links: {pattern: '/wiki/', max: 5}
       - pause: [1, 2.5]
 
-Sem roteiro, usa DEFAULT_STEPS: home, banners, rolagem e até 3 links do mesmo host.
-Se a página principal vier bloqueada por anti-bot (403/429 ou página de captcha), avisa e para:
-o apirev não tenta contornar proteções.
+Without a profile, uses DEFAULT_STEPS: home, banners, scrolling and up to 3 same-host links.
+If the main page is blocked by anti-bot (403/429 or a captcha page), it warns and stops:
+apirev does not try to bypass protections.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 
 import yaml
 
-# Recusar vem antes de aceitar: menos rastreadores no HAR e nenhum consentimento dado em nome do usuário.
+# Reject comes before accept: fewer trackers in the HAR and no consent given on the user's behalf.
 DEFAULT_BANNERS = ["Do not consent", "Reject all", "Reject", "Rejeitar", "Accept", "Accept all", "I agree",
                    "Continue", "Aceitar", "Concordo"]
 
@@ -52,10 +52,10 @@ class Blocked(RuntimeError):
 
 
 class Robots:
-    """robots.txt do site, para o agente "*". Sem arquivo (ou erro de rede) = tudo permitido.
+    """The site's robots.txt, for agent "*". No file (or a network error) = everything allowed.
 
-    Vale para as navegações do roteiro (goto e links seguidos). Interações dentro da página
-    (digitar, clicar em botões) não são navegações de robô e não passam por aqui.
+    Applies to the profile's navigations (goto and followed links). In-page interactions
+    (typing, clicking buttons) are not robot navigations and don't go through here.
     """
 
     def __init__(self, start: str, ignore: bool = False, log=print):
@@ -90,7 +90,7 @@ class Robots:
 
 
 def pause(a=1.0, b=2.5):
-    # Ritmo de gente, não de robô.
+    # Human pace, not robot pace.
     time.sleep(random.uniform(a, b))
 
 
@@ -122,9 +122,9 @@ class Explorer:
                 return
             url = response.url
             if response.status in (403, 429) and response.request.frame == self.page.main_frame:
-                self.blocked = f"HTTP {response.status} em {url}"
+                self.blocked = f"HTTP {response.status} at {url}"
             elif any(m in url for m in BLOCK_MARKERS):
-                self.blocked = f"página de desafio anti-bot: {urlparse(url).netloc}"
+                self.blocked = f"anti-bot challenge page: {urlparse(url).netloc}"
         except Exception:
             pass
 
@@ -132,12 +132,12 @@ class Explorer:
         if self.blocked:
             raise Blocked(self.blocked)
 
-    # ------------------------------------------------------------ ações
+    # ------------------------------------------------------------ actions
 
     def goto(self, target):
         url = urljoin(self.start, _fmt(target, self.vars, url=True))
         if not self.robots.allowed(url):
-            self.log(f"  (robots.txt proíbe {url}, pulando; --ignore-robots para forçar)")
+            self.log(f"  (robots.txt disallows {url}, skipping; --ignore-robots to force)")
             return
         self.log(f"→ {url}")
         self.page.goto(url, wait_until="domcontentloaded")
@@ -164,10 +164,10 @@ class Explorer:
             else:
                 self.page.get_by_role(spec.get("role", "button"), name=_fmt(spec["name"], self.vars)) \
                     .first.click(timeout=spec.get("timeout", 3000))
-            self.log(f"  clique: {spec.get('name') or spec.get('selector')}")
+            self.log(f"  click: {spec.get('name') or spec.get('selector')}")
             pause()
         except Exception:
-            self.log(f"  (não achei {spec.get('name') or spec.get('selector')}, seguindo)")
+            self.log(f"  ({spec.get('name') or spec.get('selector')} not found, continuing)")
 
     def fill(self, spec):
         try:
@@ -182,7 +182,7 @@ class Explorer:
         except Blocked:
             raise
         except Exception:
-            self.log(f"  (campo {spec['selector']} indisponível, seguindo)")
+            self.log(f"  (field {spec['selector']} unavailable, continuing)")
 
     def follow_links(self, spec):
         pattern = re.compile(spec["pattern"]) if spec.get("pattern") else None
@@ -203,8 +203,8 @@ class Explorer:
         origin = self.page.url
         for url in found[: int(spec.get("max", 3))]:
             try:
-                # Clicar como uma pessoa: SPAs só chamam a API na navegação dentro do app;
-                # abrir a URL direto costuma vir com os dados já embutidos no HTML.
+                # Click like a person: SPAs only call the API on in-app navigation;
+                # opening the URL directly usually comes with the data already embedded in the HTML.
                 if spec.get("click", True):
                     if self.page.url != origin:
                         self.page.go_back(wait_until="domcontentloaded")
@@ -217,10 +217,10 @@ class Explorer:
             except Blocked:
                 raise
             except Exception as exc:
-                self.log(f"  ({type(exc).__name__}, pulando)")
+                self.log(f"  ({type(exc).__name__}, skipping)")
 
     def hover_links(self, spec):
-        """Passa o mouse sobre links visíveis (prévias, menus e tooltips costumam chamar a API)."""
+        """Hovers over visible links (previews, menus and tooltips often call the API)."""
         pattern = re.compile(spec["pattern"]) if spec.get("pattern") else None
         links = self.page.locator("a[href]")
         done = 0
@@ -240,19 +240,19 @@ class Explorer:
                 done += 1
             except Exception:
                 continue
-        self.log(f"  passou o mouse em {done} links")
+        self.log(f"  hovered over {done} links")
 
     def explore_llm(self, spec=None):
-        """O Claude decide o que clicar, passo a passo, para achar endpoints novos (capture/llm_explorer.py)."""
+        """Claude decides what to click, step by step, to find new endpoints (capture/llm_explorer.py)."""
         from capture.llm_explorer import LLMExplorer
 
         spec = spec or {}
-        self.log(f"→ exploração com o Claude: até {spec.get('steps', 20)} ações")
+        self.log(f"→ exploring with Claude: up to {spec.get('steps', 20)} actions")
         LLMExplorer(self, max_steps=int(spec.get("steps", 20)), goal=spec.get("goal", ""), log=self.log,
                     backend=getattr(self, "llm_backend", "auto"), decide=getattr(self, "llm_decide", None)).run()
 
     def _click_link(self, url) -> bool:
-        """Clica (mouse de verdade) no primeiro <a> visível que aponta para url. False se não achar."""
+        """Clicks (real mouse) the first visible <a> pointing to url. False if none is found."""
         marked = self.page.evaluate(
             """url => {
                 const norm = h => h.split('#')[0].split('?')[0];
@@ -271,7 +271,7 @@ class Explorer:
             self.page.locator("[data-apirev-target]").first.click(timeout=4000)
         except Exception:
             return False
-        self.log(f"→ clique: {url}")
+        self.log(f"→ click: {url}")
         try:
             self.page.wait_for_load_state("networkidle", timeout=6000)
         except Exception:
@@ -288,12 +288,12 @@ class Explorer:
                 continue
             fn = getattr(self, action, None)
             if fn is None or action.startswith("_") or action == "run":
-                raise ValueError(f"ação desconhecida no roteiro: {action}")
+                raise ValueError(f"unknown action in profile: {action}")
             fn(arg) if arg is not None else fn()
 
 
-# O HAR do Playwright não guarda frames de WebSocket; eles vão num arquivo ao lado (<har>.ws.json).
-WS_MAX_FRAMES = 2000      # por conexão
+# Playwright's HAR does not keep WebSocket frames; they go into a sidecar file (<har>.ws.json).
+WS_MAX_FRAMES = 2000      # per connection
 WS_MAX_FRAME_BYTES = 64_000
 
 
@@ -335,7 +335,7 @@ class SocketRecorder:
         path = ws_sidecar(har_path)
         if not self.sockets:
             if os.path.exists(path):
-                os.remove(path)  # sobra de uma captura anterior com o mesmo nome
+                os.remove(path)  # leftover from an earlier capture with the same name
             return None
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"version": 1, "sockets": self.sockets}, f, ensure_ascii=False)
@@ -343,8 +343,8 @@ class SocketRecorder:
 
 
 class BodyRecorder:
-    """O HAR do Playwright decodifica o corpo das requisições como UTF-8 e estraga binário (protobuf do
-    gRPC-web vira \ufffd). Aqui guardamos os bytes de verdade de todo corpo que não é UTF-8 válido."""
+    """Playwright's HAR decodes request bodies as UTF-8 and mangles binary (gRPC-web protobuf
+    becomes \ufffd). Here we keep the real bytes of every body that is not valid UTF-8."""
     MAX = 256_000
 
     def __init__(self):
@@ -362,7 +362,7 @@ class BodyRecorder:
             return
         try:
             buf.decode("utf-8")
-            return  # texto: o HAR guarda certo
+            return  # text: the HAR stores it correctly
         except UnicodeDecodeError:
             pass
         self.bodies.append({"method": request.method, "url": request.url,
@@ -383,17 +383,17 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
             variables: dict | None = None, log=print, ignore_robots: bool = False,
             state: str | None = None, explore: int = 0, goal: str = "", llm_backend: str = "auto",
             llm_decide=None) -> dict:
-    """Roda o roteiro e grava o HAR. Devolve {'har': caminho, 'blocked': motivo ou None}."""
+    """Runs the profile and records the HAR. Returns {'har': path, 'blocked': reason or None}."""
     from playwright.sync_api import sync_playwright
 
     profile = profile or {}
     start = url or profile.get("start")
     if not start:
-        raise ValueError("informe uma URL ou um roteiro com 'start'")
+        raise ValueError("give a URL or a profile with 'start'")
     variables = {**(profile.get("vars") or {}), **(variables or {})}
     steps = profile.get("steps") or DEFAULT_STEPS
     if explore:
-        # Com roteiro: a exploração vem depois dele. Sem roteiro: abre a URL, recusa banners e explora.
+        # With a profile: exploration comes after it. Without one: open the URL, reject banners and explore.
         base = profile.get("steps") or [{"goto": start}, {"dismiss_banners": None}]
         steps = list(base) + [{"explore_llm": {"steps": explore, "goal": goal}}]
 
@@ -404,7 +404,7 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
             record_har_content="embed",
             viewport={"width": 1366, "height": 900},
             locale=profile.get("locale", "en-US"),
-            storage_state=state,  # caminho do login salvo por 'apirev login' (ou None)
+            storage_state=state,  # path of the login saved by 'apirev login' (or None)
         )
         page = context.new_page()
         sockets = SocketRecorder()
@@ -419,15 +419,15 @@ def capture(url: str, har_path: str, profile: dict | None = None, headed: bool =
             explorer.run(steps)
         except Blocked as b:
             blocked = str(b)
-            log(f"\n⚠ Bloqueado por proteção anti-bot ({blocked}). Captura interrompida; "
-                "o HAR só tem o que veio antes do bloqueio.")
+            log(f"\n⚠ Blocked by anti-bot protection ({blocked}). Capture stopped; "
+                "the HAR only has what came before the block.")
         finally:
-            # O HAR só é escrito no disco quando o contexto fecha.
+            # The HAR is only written to disk when the context closes.
             context.close()
             browser.close()
     bodies.save(har_path)
     ws_path = sockets.save(har_path)
     if ws_path:
         n = sum(len(s["frames"]) for s in sockets.sockets)
-        log(f"WebSocket: {len(sockets.sockets)} conexões, {n} mensagens → {ws_path}")
+        log(f"WebSocket: {len(sockets.sockets)} connections, {n} messages → {ws_path}")
     return {"har": har_path, "blocked": blocked, "ws": ws_path}

@@ -1,107 +1,169 @@
 # apirev
 
-Engenharia reversa de APIs privadas de sites a partir do tráfego do navegador (projeto de estudo).
-Captura com Playwright → HAR (+ frames de WebSocket e corpos binários) → plugins → **OpenAPI 3** (REST),
-**GraphQL SDL**, **AsyncAPI 2.6** (WebSocket) e **.proto** (gRPC-web), mais um relatório HTML.
+**Turn any website into documented APIs: browse it, and apirev writes the spec.**
+
+<p align="center"><img src="docs/images/architecture.svg" alt="apirev architecture: capture → HAR → masking → plugins → OpenAPI, GraphQL SDL, AsyncAPI, .proto, HTML report" width="100%"></p>
+
+## Why it exists
+
+Most of the web runs on APIs that were never documented in public. The page you see is a client:
+behind it, the browser talks to REST endpoints, a GraphQL server, a WebSocket, sometimes binary
+gRPC-web. If you want to build an integration, write tests, monitor a competitor's public data,
+audit what a site sends about you, or just understand how something works, the usual answer is hours
+in the DevTools Network tab, copying requests one by one and guessing at the schema.
+
+apirev does that work for you. You (or a robot, or Claude) use the site normally; apirev records
+every request and response and **reconstructs the API from the traffic**:
+
+| Problem | What apirev gives you |
+|---|---|
+| "Which endpoints does this site call, and with what parameters?" | An **OpenAPI 3** file per host: paths with `{id}` templates, query/body parameters, which are fixed and which vary, enums, formats, response schemas with real examples. Opens in Swagger UI, Postman, Insomnia, or any code generator. |
+| "It's GraphQL and introspection is turned off." | A **GraphQL SDL** rebuilt from the queries the client sent *and* from the responses, even for persisted queries that only travel as a hash. |
+| "Half the data arrives over a WebSocket." | An **AsyncAPI 2.6** document: every message type in each direction, grouped by the field that names it, with schemas. |
+| "The bodies are binary protobuf." | A reconstructed **.proto** (field numbers and wire types decoded with no access to the original). It compiles with `protoc`. |
+| "The capture is full of my cookies and tokens." | Two-layer **masking**: sensitive headers and fields by name, then every secret value erased wherever it reappears (URLs, bodies, frames). Tested: 0 leaks across Wikipedia and Twitch captures. |
+| "I don't know where to click to find all of it." | **Explore with Claude**: the model looks at the page and picks the next click that reveals new endpoints. Safety rules live in code (it never logs out, buys, deletes or posts). |
+
+Everything ends up in a single **HTML report** you can browse and share.
+
+## See it
+
+**GraphQL with introspection refused (Twitch).** 18 operations, 17 of them hash-only persisted queries, typed from the responses:
+
+<img src="docs/images/report-graphql.png" alt="Report: Twitch GraphQL operations" width="100%">
+
+**REST endpoint with inferred parameters (Wikipedia).** apirev knows `limit` never changed across 30 calls and `q` always did:
+
+<img src="docs/images/report-rest-endpoint.png" alt="Report: Wikipedia search endpoint in Swagger UI" width="100%">
+
+**WebSocket messages (Twitch chat).** IRC-over-WebSocket commands, split by direction; the `PASS` token is masked:
+
+<img src="docs/images/report-websocket.png" alt="Report: Twitch WebSocket messages" width="100%">
+
+**The browser extension.** It records while you browse, or lets Claude explore your tab:
+
+<p>
+<img src="docs/images/popup-exploring.png" alt="Extension popup while Claude explores" width="300">
+&nbsp;&nbsp;
+<img src="docs/images/popup-stopped.png" alt="Extension popup after recording" width="300">
+</p>
+
+### How "Explore with Claude" works
+
+```mermaid
+flowchart LR
+    A[Page snapshot<br/>URL, title, numbered<br/>clickable elements] --> B{Safety filter<br/>in code}
+    B -- "drops login, logout, buy,<br/>delete, post, off-site,<br/>robots.txt-disallowed" --> C[Claude picks one action<br/>click · hover · search ·<br/>scroll · back · done]
+    C --> D[Action is validated<br/>and executed]
+    D --> E[New requests recorded<br/>→ how many endpoints<br/>were new?]
+    E -- history + novelty --> A
+    E -- "6 actions with nothing new" --> F[Stop]
+```
+
+Claude chases new page *types* (list, detail, search, profile) rather than repeating one. Measured on
+Twitch: 15 actions → **145 GraphQL operations and 177 types**, against 18 operations and 45 types from a
+hand-written script.
+
+## Quick start
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/playwright install chromium
 
-bin/apirev run --profile profiles/wikipedia.yaml --har wiki.har --out out/wiki   # captura + análise
-bin/apirev capture https://site.com --har site.har                              # roteiro padrão
-bin/apirev analyze a.har b.har --out out/ [--domain site.com] [--llm]           # vários HARs somados
-bin/apirev login https://site.com             # você entra no site uma vez, numa janela; a sessão fica salva
-bin/apirev run https://site.com --state site.com --har s.har                    # captura já logado
-.venv/bin/python -m pytest -q            # 99 testes (os de navegador: -m "not browser" para pular)
+bin/apirev run --profile profiles/wikipedia.yaml --har wiki.har --out out/wiki   # capture + analysis
+bin/apirev capture https://site.com --har site.har                              # default script
+bin/apirev analyze a.har b.har --out out/ [--domain site.com] [--llm]           # several HARs combined
+bin/apirev login https://site.com             # you log into the site once, in a window; the session is saved
+bin/apirev run https://site.com --state site.com --har s.har                    # capture while logged in
+.venv/bin/python -m pytest -q            # 99 tests (browser ones: -m "not browser" to skip)
 ```
 
-## Explorador automático com o Claude (`--explore N`)
+## Automatic explorer with Claude (`--explore N`)
 ```bash
 bin/apirev run https://www.twitch.tv/directory --explore 15 --har t.har --out out/twitch
-bin/apirev run https://site.com --explore 20 --goal "busca e páginas de produto"
+bin/apirev run https://site.com --explore 20 --goal "search and product pages"
 ```
-A cada passo o Claude recebe a página (URL, título, lista numerada dos elementos clicáveis), o
-histórico (ação → quantos endpoints **novos** ela revelou) e os endpoints já vistos, e escolhe uma
-ação: clicar, passar o mouse, buscar, rolar, voltar ou parar. Ele procura *tipos* de página diferentes
-(lista, detalhe, busca, perfil...) em vez de repetir o mesmo. Para sozinho depois de 6 ações sem nada
-novo. Com roteiro (`--profile`), a exploração vem depois dele.
+At each step Claude receives the page (URL, title, numbered list of clickable elements), the
+history (action → how many **new** endpoints it revealed) and the endpoints already seen, and picks an
+action: click, hover, search, scroll, go back or stop. It looks for different page *types*
+(list, detail, search, profile...) instead of repeating the same one. It stops on its own after 6 actions with nothing
+new. With a script (`--profile`), the exploration comes after it.
 
-As regras ficam no código, não só no prompt (o texto da página é de terceiros): login/logout,
-compra, pagamento, publicar, enviar, seguir, apagar, denunciar, configurações e conta nem chegam à
-lista; só campos de busca são preenchidos; nada fora do domínio nem proibido pelo robots.txt; abas
-novas são fechadas. Usa o mesmo backend do `--llm` (API ou assinatura do Claude Code).
+The rules live in the code, not only in the prompt (the page text is third-party): login/logout,
+purchase, payment, publish, send, follow, delete, report, settings and account never even reach the
+list; only search fields are filled in; nothing outside the domain or disallowed by robots.txt; new
+tabs are closed. Uses the same backend as `--llm` (API or Claude Code subscription).
 
-Medido em 2026-12-21: Twitch, 15 ações → 145 operações GraphQL e 177 tipos no schema (o roteiro
-manual dava 18 operações e 45 tipos); Wikipédia → os mesmos 3 endpoints do roteiro (a API dela é pequena).
+Measured on 2026-12-21: Twitch, 15 actions → 145 GraphQL operations and 177 types in the schema (the
+manual script gave 18 operations and 45 types); Wikipedia → the same 3 endpoints as the script (its API is small).
 
-## Extensão de navegador (você navega, ela grava)
-`extension/` é uma extensão do Chromium/Chrome (Manifest V3). Ela grava o tráfego da aba enquanto
-**você** navega, sem navegador automatizado, então não esbarra em anti-bot e funciona logado.
+## Browser extension (you browse, it records)
+`extension/` is a Chromium/Chrome extension (Manifest V3). It records the tab's traffic while
+**you** browse, with no automated browser, so it doesn't run into anti-bot checks and works while logged in.
 
-1. `chrome://extensions` → ligue o **Modo do desenvolvedor** → **Carregar sem compactação** → escolha
+1. `chrome://extensions` → turn on **Developer mode** → **Load unpacked** → choose
    `/root/Projects/apirev/extension`.
-2. No terminal: `bin/apirev serve` (serviço local em 127.0.0.1:8765).
-3. Abra o site, clique no ícone **apirev recorder** → **Gravar esta aba**, navegue, **Parar** →
-   **Analisar no apirev**. O relatório abre numa aba nova. (Ou **Baixar HAR** e `apirev analyze`.)
+2. In a terminal: `bin/apirev serve` (local service on 127.0.0.1:8765).
+3. Open the site, click the **apirev recorder** icon → **Record this tab**, browse, **Stop** →
+   **Analyze in apirev**. The report opens in a new tab. (Or **Download HAR** and `apirev analyze`.)
 
-**Explorar com o Claude** (botão no popup, durante a gravação): o Claude clica na sua aba procurando
-endpoints novos, como o `--explore`, mas no seu navegador de verdade (logado, sem anti-bot de robô).
-A extensão observa a página num mundo isolado (o JavaScript do site não vê) e age com mouse e teclado
-reais; cada decisão passa pelo `apirev serve`, que aplica as mesmas regras do `--explore` antes de
-devolver a ação. Abas abertas pelos cliques dele são fechadas; não mexa na aba enquanto ele explora.
-Medido no Twitch (2026-12-21): 12 ações → 144 operações GraphQL e 2 canais WebSocket.
+**Explore with Claude** (popup button, while recording): Claude clicks around your tab looking for
+new endpoints, like `--explore`, but in your real browser (logged in, no bot anti-bot checks).
+The extension observes the page in an isolated world (the site's JavaScript can't see it) and acts with real
+mouse and keyboard; every decision goes through `apirev serve`, which applies the same rules as `--explore` before
+returning the action. Tabs opened by its clicks are closed; don't touch the tab while it explores.
+Measured on Twitch (2026-12-21): 12 actions → 144 GraphQL operations and 2 WebSocket channels.
 
-Ela usa o depurador do Chrome (protocolo DevTools, só o domínio Network): pega corpos das respostas,
-frames de WebSocket e os bytes reais de corpos binários. Por isso o Chrome mostra a barra "começou a
-depurar este navegador" durante a gravação; fechar a barra para a gravação. Abas abertas a partir da
-gravada entram junto. Só Chromium/Chrome (o Firefox não tem a API `chrome.debugger`).
-`apirev analyze` também lê HARs exportados pelo DevTools ("Save all as HAR with content"),
-incluindo WebSocket.
+It uses Chrome's debugger (DevTools protocol, Network domain only): it gets response bodies,
+WebSocket frames and the real bytes of binary bodies. That's why Chrome shows the "started
+debugging this browser" bar while recording; closing the bar stops the recording. Tabs opened from the
+recorded one are included. Chromium/Chrome only (Firefox has no `chrome.debugger` API).
+`apirev analyze` also reads HARs exported by DevTools ("Save all as HAR with content"),
+including WebSocket.
 
-## O que sai em `out/`
-- `report.html` — tudo numa página: Swagger UI por host REST e, por endpoint GraphQL, schema,
-  operações e queries persistidas. Abre em qualquer navegador (o visual do Swagger vem da CDN).
-- `openapi-<host>.yaml` — OpenAPI 3.0.3 válido (checado com `openapi-spec-validator` nos testes);
-  objetos repetidos viram `components/schemas` + `$ref`.
-- `asyncapi-<host>.yaml` — WebSocket: um canal por URL, mensagens por direção agrupadas pelo campo de
-  tipo (`type`, `op`, `event`, `method`...) ou pelo comando em protocolos de texto (IRC, STOMP).
-- `grpc-<host>.proto` — gRPC-web: serviços e métodos pelo caminho, mensagens decodificadas sem schema
-  (números de campo e tipos de fio reais; nomes `field_N` inventados). Compila com `protoc`.
-- `graphql-<endpoint>/` — `schema.graphql` (introspecção) ou `schema.partial.graphql` (reconstruído),
+## What ends up in `out/`
+- `report.html` — everything on one page: Swagger UI per REST host and, per GraphQL endpoint, schema,
+  operations and persisted queries. Opens in any browser (the Swagger look comes from the CDN).
+- `openapi-<host>.yaml` — valid OpenAPI 3.0.3 (checked with `openapi-spec-validator` in the tests);
+  repeated objects become `components/schemas` + `$ref`.
+- `asyncapi-<host>.yaml` — WebSocket: one channel per URL, messages per direction grouped by the
+  type field (`type`, `op`, `event`, `method`...) or by the command in text protocols (IRC, STOMP).
+- `grpc-<host>.proto` — gRPC-web: services and methods from the path, messages decoded without a schema
+  (real field numbers and wire types; invented `field_N` names). Compiles with `protoc`.
+- `graphql-<endpoint>/` — `schema.graphql` (introspection) or `schema.partial.graphql` (reconstructed),
   `operations.json`, `persisted_queries.json`.
-- `summary.json`; `llm_review.json` com `--llm`.
+- `summary.json`; `llm_review.json` with `--llm`.
 
-## O que ele deduz
-- **Caminhos**: `/articles/123` → `/articles/{articleId}`; números, UUIDs, hashes, tokens e slugs;
-  caminhos que só diferem num segmento (≥ 3 variantes) viram um template.
-- **Schemas**: campos opcionais e nulos, `format` (date-time, date, uri, email, uuid, ipv4), `enum` para
-  poucos valores repetidos, mapas indexados por ID como `additionalProperties`, exemplos reais (encurtados).
-- **Parâmetros**: fixos × variáveis × vistos uma vez; corpos JSON e de formulário.
-- **Endpoints multiuso**: `api.php?action=…`, JSON-RPC `method` — cada valor documentado como variante.
-- **Autenticação**: `Authorization: Bearer/Basic/…` e chaves de API viram `securitySchemes`.
-- **GraphQL**: introspecção quando permitida; senão, schema reconstruído das queries **e das respostas**
-  (queries persistidas só por hash ainda revelam tipos e campos, marcados `# ← resposta`).
-- **`--llm`** (Claude Sonnet): descrições, nomes de parâmetros e templates para caminhos vistos uma vez.
-  Sem API key, usa a assinatura do Claude Code (token de `claude setup-token` em
-  `~/.config/apirev/claude-oauth-token`). O modelo recebe só um resumo sem segredos e não tem ferramentas.
+## What it infers
+- **Paths**: `/articles/123` → `/articles/{articleId}`; numbers, UUIDs, hashes, tokens and slugs;
+  paths that differ only in one segment (≥ 3 variants) become a template.
+- **Schemas**: optional and nullable fields, `format` (date-time, date, uri, email, uuid, ipv4), `enum` for
+  few repeated values, ID-keyed maps as `additionalProperties`, real examples (shortened).
+- **Parameters**: fixed × variable × seen once; JSON and form bodies.
+- **Multi-purpose endpoints**: `api.php?action=…`, JSON-RPC `method` — each value documented as a variant.
+- **Authentication**: `Authorization: Bearer/Basic/…` and API keys become `securitySchemes`.
+- **GraphQL**: introspection when allowed; otherwise, schema reconstructed from the queries **and the responses**
+  (hash-only persisted queries still reveal types and fields, marked `# ← from response`).
+- **`--llm`** (Claude Sonnet): descriptions, parameter names and templates for paths seen once.
+  Without an API key, it uses the Claude Code subscription (token from `claude setup-token` in
+  `~/.config/apirev/claude-oauth-token`). The model receives only a secret-free summary and has no tools.
 
-## Captura
-Roteiro YAML: `goto`, `scroll`, `click`, `fill`, `follow_links` (clica de verdade: SPAs só chamam a API
-na navegação interna), `hover_links` (prévias e menus), `dismiss_banners` (recusa consentimento),
-`pause`. WebSocket: os frames vão para `<har>.ws.json`; corpos binários de requisição (o HAR do
-Playwright os estraga) para `<har>.bodies.json` — os dois são lidos junto com o HAR. Respeita o `robots.txt` nas navegações (`--ignore-robots` para forçar). `run` analisa só o
-domínio do site (`--all-hosts` desliga).
+## Capture
+YAML script: `goto`, `scroll`, `click`, `fill`, `follow_links` (really clicks: SPAs only call the API
+on internal navigation), `hover_links` (previews and menus), `dismiss_banners` (declines consent),
+`pause`. WebSocket: frames go to `<har>.ws.json`; binary request bodies (Playwright's HAR
+mangles them) to `<har>.bodies.json` — both are read together with the HAR. Respects `robots.txt` on navigations (`--ignore-robots` to override). `run` analyzes only the
+site's domain (`--all-hosts` turns this off).
 
-**Sessão logada**: `apirev login <url>` abre o navegador; você entra no site e fecha a aba. Cookies e
-localStorage ficam em `~/.config/apirev/state/<domínio>.json` (modo 600, fora do repositório);
-`capture`/`run --state <nome>` reaproveitam. E-mails nas respostas viram `user@example.com` nos exemplos.
+**Logged-in session**: `apirev login <url>` opens the browser; you log into the site and close the tab. Cookies and
+localStorage are stored in `~/.config/apirev/state/<domain>.json` (mode 600, outside the repository);
+`capture`/`run --state <name>` reuse them. Emails in responses become `user@example.com` in the examples.
 
-## Segurança e limites
-- Segredos viram `***` em duas camadas: pelo nome (headers, cookies, query, JSON) e pelo valor
-  (o mesmo token reaparecendo em qualquer lugar), inclusive em frames de WebSocket (JSON aninhado em
-  string, `PASS oauth:…` do IRC, `passcode:` do STOMP). `*.har`, `*.ws.json`, `*.bodies.json` e `out/`
-  nunca entram no git.
-- Sites com anti-bot (ex.: DataDome no nytimes.com) bloqueiam o navegador automatizado; a captura
-  detecta, avisa e para. O apirev não contorna essas proteções.
-- Novo tipo de API = novo módulo em `plugins/` com `@register`, `priority`, `detect/ingest/emit`.
+## Security and limits
+- Secrets become `***` in two layers: by name (headers, cookies, query, JSON) and by value
+  (the same token reappearing anywhere), including in WebSocket frames (JSON nested in a
+  string, IRC's `PASS oauth:…`, STOMP's `passcode:`). `*.har`, `*.ws.json`, `*.bodies.json` and `out/`
+  never go into git.
+- Sites with anti-bot protection (e.g. DataDome on nytimes.com) block the automated browser; the capture
+  detects it, warns and stops. apirev does not bypass these protections.
+- New API type = new module in `plugins/` with `@register`, `priority`, `detect/ingest/emit`.

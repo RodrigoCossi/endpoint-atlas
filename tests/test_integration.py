@@ -1,6 +1,6 @@
-"""Ponta a ponta com navegador de verdade (Chromium headless) contra um site local.
+"""End to end with a real browser (headless Chromium) against a local site.
 
-Roda com o resto da suíte; pule com `pytest -m "not browser"` se não houver Chromium instalado.
+Runs with the rest of the suite; skip with `pytest -m "not browser"` if Chromium is not installed.
 """
 import json
 import os
@@ -34,7 +34,7 @@ def test_capture_and_analyze_local_site(tmp_path):
         srv.shutdown()
 
     assert result["blocked"] is None
-    # robots.txt: nenhuma página /secret foi visitada
+    # robots.txt: no /secret page was visited
     assert not any(p.startswith("/secret") for p in Handler.visited)
 
     out = tmp_path / "out"
@@ -49,13 +49,13 @@ def test_capture_and_analyze_local_site(tmp_path):
 
     gql_dir = next(d for d in os.listdir(out) if d.startswith("graphql-"))
     sdl = open(out / gql_dir / "schema.partial.graphql").read()
-    assert "introspecção recusada" in sdl
+    assert "introspection refused" in sdl
     assert "feed(first: Int!): [Story]" in sdl
-    assert "trending: [Story]  # ← resposta" in sdl
+    assert "trending: [Story]  # ← from response" in sdl
     persisted = json.load(open(out / gql_dir / "persisted_queries.json"))
     assert persisted[0]["operationName"] == "Trending"
 
-    # WebSocket: frames gravados ao lado do HAR, viram AsyncAPI, segredos mascarados
+    # WebSocket: frames saved next to the HAR, turned into AsyncAPI, secrets masked
     assert result["ws"] and os.path.exists(result["ws"])
     ws_doc = yaml.safe_load(open(out / "asyncapi-127.0.0.1.yaml"))
     ch = ws_doc["channels"]["/ws"]
@@ -65,10 +65,10 @@ def test_capture_and_analyze_local_site(tmp_path):
     assert ws_doc["components"]["messages"]["Message"]["summary"].endswith("type = MESSAGE")
     assert set(ch["bindings"]["ws"]["query"]["properties"]) == {"client_id", "session_token"}
 
-    # gRPC-web: bytes do pedido recuperados do .bodies.json (o HAR os estraga); .proto compila
+    # gRPC-web: request bytes recovered from .bodies.json (the HAR corrupts them); .proto compiles
     proto = open(out / "grpc-127.0.0.1.proto").read()
     assert "rpc GetStory (GetStoryRequest) returns (GetStoryResponse);" in proto
-    assert "int64 field_3 = 3;  // ex: 300" in proto
+    assert "int64 field_3 = 3;  // e.g. 300" in proto
     assert "repeated string field_4 = 4;" in proto and "double field_5 = 5;" in proto
 
     report = open(out / "report.html").read()
@@ -81,7 +81,7 @@ def test_capture_and_analyze_local_site(tmp_path):
 
 
 def test_logged_in_capture_reuses_saved_session(tmp_path):
-    """'apirev login' salva cookies; capture --state os manda; saída sem cookie nem e-mail da conta."""
+    """'apirev login' saves cookies; capture --state sends them; output has neither the cookie nor the account e-mail."""
     from capture.session import load_state, write_state
 
     url, srv = serve()
@@ -103,7 +103,7 @@ def test_logged_in_capture_reuses_saved_session(tmp_path):
     spec = next(w for w in res["written"] if "openapi-" in w)
     doc = yaml.safe_load(open(spec))
     me = doc["paths"]["/api/v1/me"]["get"]["responses"]
-    assert "200" in me, "a sessão salva não foi usada"
+    assert "200" in me, "the saved session was not used"
     for w in res["written"]:
         if os.path.isfile(w):
             text = open(w, errors="replace").read()
@@ -112,7 +112,7 @@ def test_logged_in_capture_reuses_saved_session(tmp_path):
 
 
 def test_llm_explorer_safety_and_actions(tmp_path):
-    """Explorador com LLM, com um 'Claude' roteirizado: o que chega ao modelo e o que é executado."""
+    """LLM explorer with a scripted 'Claude': what reaches the model and what gets executed."""
     import re as _re
     prompts = []
 
@@ -123,9 +123,9 @@ def test_llm_explorer_safety_and_actions(tmp_path):
     script = [
         lambda p: {"action": "search", "element": find(p, "Search stories"), "text": "climate", "reason": "r"},
         lambda p: {"action": "click", "element": find(p, "Show More"), "text": "", "reason": "r"},
-        lambda p: {"action": "click", "element": 999, "text": "", "reason": "inexistente"},
+        lambda p: {"action": "click", "element": 999, "text": "", "reason": "nonexistent"},
         lambda p: {"action": "click", "element": find(p, "b"), "text": "", "reason": "r"},
-        lambda p: {"action": "done", "element": -1, "text": "", "reason": "fim"},
+        lambda p: {"action": "done", "element": -1, "text": "", "reason": "end"},
     ]
 
     def decide(prompt):
@@ -147,11 +147,11 @@ def test_llm_explorer_safety_and_actions(tmp_path):
     assert "search-field" in first
     log = "\n".join(lines)
     assert "search 'climate'" in log and "click 'Show More'" in log
-    assert "recusado: elemento 999" in log
+    assert "refused: element 999" in log
     assert "/story/202" in log
     assert "/api/v1/danger" not in Handler.visited and "/logout" not in Handler.visited
     urls = [e["request"]["url"] for e in json.load(open(har))["log"]["entries"]]
     assert any("/api/v1/search?q=climate" in u for u in urls)
     assert any("/api/v1/feed" in u for u in urls)
-    assert "+1 endpoints" in log or "+2 endpoints" in log   # a busca revelou endpoint novo
+    assert "+1 endpoints" in log or "+2 endpoints" in log   # the search revealed a new endpoint
     assert "Endpoints seen so far" in prompts[1] and "/api/v1/search" in prompts[1]

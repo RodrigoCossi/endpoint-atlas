@@ -14,10 +14,10 @@ from tests.fixtures.builders import entry, har
 
 def test_json_detection_by_mime_and_by_content():
     assert is_json_entry(entry("https://a.com/x", resp_body={"a": 1}))
-    # mimeType errado, mas o corpo é JSON
+    # wrong mimeType, but the body is JSON
     assert is_json_entry(entry("https://a.com/x", resp_body={"a": 1}, resp_mime="text/plain"))
     assert not is_json_entry(entry("https://a.com/", resp_body="<html></html>", resp_mime="text/html"))
-    # HTML que começa com "[" não pode virar JSON
+    # HTML that starts with "[" must not be taken as JSON
     assert not is_json_entry(entry("https://a.com/", resp_body="[1]", resp_mime="text/html"))
 
 
@@ -38,7 +38,7 @@ def test_mask_headers_cookies_and_query():
     m = mask_entry(e)
     h = {x["name"]: x["value"] for x in m["request"]["headers"]}
     assert h["Cookie"] == h["csrf-token"] == MASK
-    assert h["Authorization"] == "Bearer ***"  # o esquema fica, o token não
+    assert h["Authorization"] == "Bearer ***"  # the scheme stays, the token does not
     assert h["X-Custom"] == "keep"
     assert m["response"]["headers"][0]["value"] == MASK
     assert m["request"]["cookies"][0]["value"] == MASK
@@ -46,7 +46,7 @@ def test_mask_headers_cookies_and_query():
     q = {x["name"]: x["value"] for x in m["request"]["queryString"]}
     assert q == {"access_token": MASK, "page": "2"}
     assert json.loads(m["response"]["content"]["text"])["user"] == {"id": 1, "sessionToken": MASK}
-    # original intacto
+    # original untouched
     assert e["request"]["headers"][0]["value"] == "s=1"
 
 
@@ -109,7 +109,7 @@ def test_secret_reappearing_elsewhere_is_scrubbed(tmp_path):
     assert dev not in text and "tok123456789" not in text
     from core.har import response_json
     other = load_masked(str(p))[1]
-    assert response_json(other) == {"msg": "device ***", "lang": "en"}  # o resto fica intacto
+    assert response_json(other) == {"msg": "device ***", "lang": "en"}  # the rest stays untouched
 
 
 def test_set_cookie_attributes_are_not_secrets():
@@ -118,7 +118,7 @@ def test_set_cookie_attributes_are_not_secrets():
               resp_headers={"Set-Cookie": "sid=abcdefgh12345; Domain=.www.x.tv; Path=/; Expires=Thu, 01 Jan 2027 00:00:00 GMT"})
     s = collect_secrets([e])
     assert "abcdefgh12345" in s and ".www.x.tv" not in s
-    # atributos soltos nunca viram segredo (só o header inteiro, que é substituído por inteiro)
+    # standalone attributes never become secrets (only the whole header, which is replaced as a whole)
     assert not any(x.startswith(("Thu", "01 Jan", "/")) for x in s)
 
 

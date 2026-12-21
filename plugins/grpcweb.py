@@ -1,12 +1,12 @@
-"""gRPC-web → .proto reconstruído, sem o schema original.
+"""gRPC-web → reconstructed .proto, without the original schema.
 
-O corpo é protobuf binário dentro de frames gRPC-web (1 byte de flag + 4 bytes de tamanho + mensagem;
-flag 0x80 = trailers). Sem o .proto, o fio só revela número do campo e tipo de fio (varint, 64 bits,
-32 bits, bloco com tamanho). O decodificador tenta, para cada bloco, nesta ordem: mensagem aninhada
-(se o bloco inteiro decodifica como protobuf válido), texto UTF-8 legível, bytes. As amostras de cada
-método são somadas, e o resultado vira um .proto com campos `field_<n>` e comentários de exemplo.
+The body is binary protobuf inside gRPC-web frames (1 flag byte + 4 length bytes + message;
+flag 0x80 = trailers). Without the .proto, the wire only reveals field number and wire type (varint,
+64-bit, 32-bit, length-delimited block). For each block the decoder tries, in this order: nested
+message (if the whole block decodes as valid protobuf), readable UTF-8 text, bytes. The samples of
+each method are combined, and the result becomes a .proto with `field_<n>` fields and example comments.
 
-O caminho da requisição dá serviço e método: POST /pacote.Servico/Metodo.
+The request path gives service and method: POST /package.Service/Method.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-.+/=]{20,}$")
 MAX_DEPTH = 12
 
 
-# ---------------------------------------------------------------- fio protobuf
+# ---------------------------------------------------------------- protobuf wire
 
 
 class WireError(ValueError):
@@ -37,7 +37,7 @@ def _varint(buf: bytes, i: int) -> tuple[int, int]:
     shift = result = 0
     while True:
         if i >= len(buf) or shift > 63:
-            raise WireError("varint truncado")
+            raise WireError("truncated varint")
         b = buf[i]
         i += 1
         result |= (b & 0x7F) << shift
@@ -47,31 +47,31 @@ def _varint(buf: bytes, i: int) -> tuple[int, int]:
 
 
 def parse_message(buf: bytes) -> list[tuple[int, int, object]]:
-    """[(número, tipo_de_fio, valor_bruto)]; levanta WireError se não for protobuf válido."""
+    """[(number, wire_type, raw_value)]; raises WireError if it is not valid protobuf."""
     out = []
     i = 0
     while i < len(buf):
         key, i = _varint(buf, i)
         num, wt = key >> 3, key & 7
         if num == 0 or num > 536_870_911:
-            raise WireError("número de campo inválido")
+            raise WireError("invalid field number")
         if wt == 0:
             v, i = _varint(buf, i)
         elif wt == 1:
             if i + 8 > len(buf):
-                raise WireError("fixed64 truncado")
+                raise WireError("truncated fixed64")
             v, i = buf[i:i + 8], i + 8
         elif wt == 2:
             n, i = _varint(buf, i)
             if i + n > len(buf):
-                raise WireError("bloco truncado")
+                raise WireError("truncated block")
             v, i = buf[i:i + n], i + n
         elif wt == 5:
             if i + 4 > len(buf):
-                raise WireError("fixed32 truncado")
+                raise WireError("truncated fixed32")
             v, i = buf[i:i + 4], i + 4
         else:
-            raise WireError(f"tipo de fio {wt} não suportado")  # 3/4 = grupos (proto2, obsoletos)
+            raise WireError(f"unsupported wire type {wt}")  # 3/4 = groups (proto2, deprecated)
         out.append((num, wt, v))
     return out
 
@@ -87,7 +87,7 @@ def _printable(b: bytes) -> str | None:
     return s if ok / len(s) > 0.95 else None
 
 
-# ---------------------------------------------------------------- schema somado das amostras
+# ---------------------------------------------------------------- schema combined from samples
 
 
 @dataclass
@@ -100,35 +100,35 @@ class Field:
     seen: int = 0
 
     def proto_type(self, name_for) -> tuple[str, str]:
-        """(tipo .proto, comentário)."""
+        """(.proto type, comment)."""
         k = self.kinds
         if "message" in k and self.message is not None and k <= {"message", "bytes"}:
             return name_for(self.message), ""
         if "string" in k and k <= {"string", "bytes"}:
             return "string", ""
         if k == {"string", "message"} or k == {"string", "message", "bytes"}:
-            return "bytes", "às vezes texto, às vezes mensagem"
+            return "bytes", "sometimes text, sometimes a message"
         if k == {"varint"}:
             vals = [v for v in self.examples if isinstance(v, int)]
             if vals and set(vals) <= {0, 1}:
-                return "bool", "só 0/1 vistos; pode ser int ou enum"
+                return "bool", "only 0/1 seen; may be int or enum"
             if any(v >= 1 << 63 for v in vals):
                 return "uint64", ""
-            return "int64", "varint: int32/int64/uint/enum não se distinguem no fio"
+            return "int64", "varint: int32/int64/uint/enum are indistinguishable on the wire"
         if k == {"fixed64"}:
-            return "double", "64 bits: pode ser fixed64/sfixed64"
+            return "double", "64-bit: may be fixed64/sfixed64"
         if k == {"fixed32"}:
-            return "float", "32 bits: pode ser fixed32/sfixed32"
+            return "float", "32-bit: may be fixed32/sfixed32"
         if k == {"bytes"}:
             return "bytes", ""
-        return "bytes", "tipos de fio misturados: " + ", ".join(sorted(k))
+        return "bytes", "mixed wire types: " + ", ".join(sorted(k))
 
 
 @dataclass
 class Shape:
-    fields: dict = field(default_factory=dict)       # número → Field
+    fields: dict = field(default_factory=dict)       # number → Field
     samples: int = 0
-    hint: str = ""                                   # nome sugerido (contexto)
+    hint: str = ""                                   # suggested name (context)
 
 
 def _example(kind: str, raw) -> object:
@@ -184,10 +184,10 @@ def classify_block(raw: bytes, depth: int) -> str:
     if depth < MAX_DEPTH:
         try:
             fields = parse_message(raw)
-            # Texto curto às vezes também é protobuf válido por acaso ("hi" = campo 13, varint 105).
-            # Desempate: texto legível com pelo menos 2 letras seguidas ganha de mensagem pequena...
-            # Bloco que começa com byte de controle (tag protobuf, ex.: 0x0A) é mensagem: texto real
-            # quase nunca começa assim.
+            # Short text is sometimes also valid protobuf by chance ("hi" = field 13, varint 105).
+            # Tie-break: readable text with at least 2 consecutive letters beats a small message...
+            # A block starting with a control byte (protobuf tag, e.g. 0x0A) is a message: real text
+            # almost never starts that way.
             looks_text = text is not None and re.search(r"[A-Za-z]{2}", text) and len(fields) <= len(text) // 2
             if fields and (raw[0] < 0x20 or not looks_text):
                 return "message"
@@ -215,7 +215,7 @@ def body_bytes(entry: dict, side: str) -> bytes | None:
         if pd.get("_encoding") == "base64" or pd.get("encoding") == "base64":
             raw = base64.b64decode(text)
         elif "\ufffd" in text:
-            return None  # HAR estragou os bytes e não há .bodies.json: melhor não decodificar lixo
+            return None  # HAR mangled the bytes and there is no .bodies.json: better not to decode garbage
         else:
             raw = text.encode("latin-1", "replace")
         ctype = pd.get("mimeType") or ""
@@ -272,7 +272,7 @@ def is_grpc_web(entry: dict) -> bool:
 class GrpcWebPlugin(Plugin):
     name = "grpc-web"
     priority = 5
-    json_only = False     # protobuf binário: passa por fora do filtro de JSON
+    json_only = False     # binary protobuf: bypasses the JSON filter
 
     def __init__(self, **options):
         super().__init__(**options)
@@ -329,7 +329,7 @@ class GrpcWebPlugin(Plugin):
             names[id(shape)] = name
             lines = [f"message {name} {{"]
             if not shape.fields:
-                lines.append("  // vazia em todas as amostras")
+                lines.append("  // empty in all samples")
             for num in sorted(shape.fields):
                 f = shape.fields[num]
                 if f.message is not None and id(f.message) not in names:
@@ -337,8 +337,8 @@ class GrpcWebPlugin(Plugin):
                 ptype, note = f.proto_type(lambda s: names[id(s)])
                 rep = "repeated " if f.repeated else ""
                 ex = ", ".join(repr(x) if isinstance(x, str) else str(x) for x in f.examples)
-                comment = "; ".join(x for x in (f"ex: {ex}" if ex else "", note,
-                                                f"em {f.seen}/{shape.samples} amostras"
+                comment = "; ".join(x for x in (f"e.g. {ex}" if ex else "", note,
+                                                f"in {f.seen}/{shape.samples} samples"
                                                 if not f.repeated and f.seen < shape.samples else "") if x)
                 lines.append(f"  {rep}{ptype} field_{num} = {num};" + (f"  // {comment}" if comment else ""))
             lines.append("}")
@@ -351,13 +351,13 @@ class GrpcWebPlugin(Plugin):
             resp = emit(m.response, unique(f"{m.method}Response"))
             stream = "stream " if m.streaming else ""
             status = ", ".join(f"grpc-status {k}×{v}" for k, v in sorted(m.statuses.items()))
-            note = f"  // visto {m.count}×" + (f"; {status}" if status else "") + \
-                (f"; {m.undecoded} corpo(s) não decodificado(s)" if m.undecoded else "")
+            note = f"  // seen {m.count}×" + (f"; {status}" if status else "") + \
+                (f"; {m.undecoded} body(ies) not decoded" if m.undecoded else "")
             services[m.service.rsplit(".", 1)[-1]].append(f"  rpc {m.method} ({req}) returns ({stream}{resp});{note}")
 
         head = [
-            "// Reconstruído pelo apirev a partir de tráfego gRPC-web, sem o .proto original.",
-            "// Nomes de campos e mensagens são inventados (field_<n>); números e tipos de fio são os vistos.",
+            "// Reconstructed by apirev from gRPC-web traffic, without the original .proto.",
+            "// Field and message names are made up (field_<n>); numbers and wire types are as seen.",
             'syntax = "proto3";',
         ]
         if pkg:

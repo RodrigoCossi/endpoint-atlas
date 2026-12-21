@@ -1,16 +1,16 @@
-"""Inferência de JSON Schema (dialeto OpenAPI 3.0) a partir de exemplos.
+"""JSON Schema inference (OpenAPI 3.0 dialect) from examples.
 
-`infer` gera o schema de um valor; `merge` junta dois schemas do mesmo lugar:
-- campo presente em só parte das amostras → sai de `required` (opcional);
-- campo visto como null e como outro tipo → `nullable: true`;
-- integer + number → number; tipos realmente diferentes → `oneOf`;
-- strings ganham `format` (date-time, date, uri, email, uuid, ipv4) quando todas as amostras batem.
+`infer` builds the schema of a value; `merge` combines two schemas from the same location:
+- field present in only some samples → dropped from `required` (optional);
+- field seen as null and as another type → `nullable: true`;
+- integer + number → number; truly different types → `oneOf`;
+- strings get a `format` (date-time, date, uri, email, uuid, ipv4) when every sample matches.
 
-Durante a inferência o schema carrega chaves internas `x-n` (quantas amostras) e `x-values`
-(valores de string vistos, até ENUM_TRACK). `finalize` tira essas chaves e decide:
-- `enum` para strings com poucos valores repetidos (ex.: "type": "article" | "video");
-- `additionalProperties` para objetos que são mapas por ID ({"123": {...}, "456": {...}}).
-Sempre chame `finalize` antes de escrever o schema num documento.
+During inference the schema carries internal keys `x-n` (number of samples) and `x-values`
+(string values seen, up to ENUM_TRACK). `finalize` strips those keys and decides:
+- `enum` for strings with few repeated values (e.g. "type": "article" | "video");
+- `additionalProperties` for objects that are maps keyed by ID ({"123": {...}, "456": {...}}).
+Always call `finalize` before writing the schema into a document.
 """
 from __future__ import annotations
 
@@ -18,11 +18,11 @@ import re
 from typing import Any
 
 MAX_EXAMPLE_LEN = 80
-ENUM_TRACK = 12          # quantos valores distintos guardar por campo
-ENUM_MAX = 6             # no máximo isto de valores distintos para virar enum…
-ENUM_MIN_SAMPLES = 4     # …com pelo menos isto de amostras
-ENUM_MAX_LEN = 40        # e valores curtos (texto livre não vira enum)
-MAP_MIN_KEYS = 8         # objeto com tantas chaves "de ID" vira mapa
+ENUM_TRACK = 12          # how many distinct values to keep per field
+ENUM_MAX = 6             # at most this many distinct values to become an enum…
+ENUM_MIN_SAMPLES = 4     # …with at least this many samples
+ENUM_MAX_LEN = 40        # and short values (free text never becomes an enum)
+MAP_MIN_KEYS = 8         # an object with this many "ID-like" keys becomes a map
 
 _FORMATS = [
     ("date-time", re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$")),
@@ -157,7 +157,7 @@ def infer_many(values: list[Any]) -> dict:
 
 
 def finalize(schema: dict) -> dict:
-    """Remove as chaves internas e aplica enum / mapa-por-ID. Devolve um schema novo."""
+    """Removes the internal keys and applies enum / map-by-ID. Returns a new schema."""
     if not isinstance(schema, dict):
         return schema
     s = dict(schema)
@@ -179,8 +179,8 @@ def finalize(schema: dict) -> dict:
             s.pop("properties")
             s.pop("required", None)
             s["additionalProperties"] = finalize(merged)
-            s["description"] = (f"Mapa indexado por ID ({len(props)} chaves vistas, "
-                                f"ex.: {', '.join(list(props)[:3])}).")
+            s["description"] = (f"Map keyed by ID ({len(props)} keys seen, "
+                                f"e.g. {', '.join(list(props)[:3])}).")
         else:
             s["properties"] = {k: finalize(v) for k, v in props.items()}
     if s.get("type") == "array":
@@ -188,14 +188,14 @@ def finalize(schema: dict) -> dict:
     if "oneOf" in s:
         s["oneOf"] = [finalize(v) for v in s["oneOf"]]
     if _is_null_only(s):
-        s["description"] = "Sempre null nas capturas (tipo real desconhecido)."
+        s["description"] = "Always null in the captures (real type unknown)."
     return s
 
 
 def trim_example(value: Any, max_items: int = 3, max_str: int = 200, depth: int = 0) -> Any:
-    """Exemplo real, encurtado para caber num documento: listas com até 3 itens, strings cortadas.
+    """Real example, shortened to fit in a document: lists with up to 3 items, truncated strings.
 
-    E-mails viram user@example.com: com sessão logada, as respostas trazem os dados da conta.
+    E-mails become user@example.com: with a logged-in session, responses carry the account's data.
     """
     if depth > 8:
         return "…"
@@ -211,7 +211,7 @@ def trim_example(value: Any, max_items: int = 3, max_str: int = 200, depth: int 
 
 
 def shape(value: Any, depth: int = 0, max_depth: int = 6) -> Any:
-    """Forma compacta de um JSON (tipos no lugar dos valores), para logs e para o LLM."""
+    """Compact shape of a JSON value (types instead of values), for logs and for the LLM."""
     if depth >= max_depth:
         return "…"
     if isinstance(value, dict):

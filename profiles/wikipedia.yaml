@@ -1,5 +1,5 @@
-# Wikipédia: busca com sugestões (REST), artigos e API clássica.
-# Respeita o robots.txt: sem Special:Random nem página de resultados de busca (o fill só digita).
+# Wikipedia: search with suggestions (REST), articles and the classic API.
+# Obeys robots.txt: no Special:Random and no search results page (fill only types).
 start: https://en.wikipedia.org
 vars:
   query: Application programming interface

@@ -1,8 +1,8 @@
-"""Relatório HTML de uma análise: um arquivo só, que abre em qualquer navegador.
+"""HTML report of an analysis: a single file that opens in any browser.
 
-- Aba por host REST com o Swagger UI (carregado da CDN unpkg; precisa de internet para o visual).
-- Aba por endpoint GraphQL: schema SDL, operações com texto e queries persistidas só por hash.
-Os dados vão embutidos no HTML (já mascarados), então o arquivo pode ser enviado para outro aparelho.
+- One tab per REST host with Swagger UI (loaded from the unpkg CDN; needs internet for the visuals).
+- One tab per GraphQL endpoint: SDL schema, operations with text and hash-only persisted queries.
+The data is embedded in the HTML (already masked), so the file can be sent to another device.
 """
 from __future__ import annotations
 
@@ -22,15 +22,15 @@ def _ws_rows(groups: list[dict], direction: str) -> str:
         kind = f"<code>{_esc(g['type_key'])} = {_esc(g['type_value'])}</code>" if g.get("type_value") else \
             f"<span class='muted'>{_esc(g['kind'])}</span>"
         rows.append(
-            f"<tr><td><span class='dir {direction}'>{'→ envia' if direction == 'sent' else '← recebe'}</span></td>"
+            f"<tr><td><span class='dir {direction}'>{'→ sends' if direction == 'sent' else '← receives'}</span></td>"
             f"<td><code>{_esc(g['name'])}</code></td><td>{kind}</td><td>{g['count']}</td>"
-            f"<td>{'<details><summary>exemplo</summary><pre>' + _esc(ex) + '</pre></details>' if ex else ''}</td></tr>")
+            f"<td>{'<details><summary>example</summary><pre>' + _esc(ex) + '</pre></details>' if ex else ''}</td></tr>")
     return "\n".join(rows)
 
 
 def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], stats: dict,
                  websockets: list[dict] | None = None, grpc: list[dict] | None = None) -> str:
-    """openapi_docs: host → documento. graphql: [{endpoint, sdl, operations, persisted, mode}].
+    """openapi_docs: host → document. graphql: [{endpoint, sdl, operations, persisted, mode}].
     websockets: [{url, connections, query, sent, received}] (WebSocketAnalyzer.report())."""
     websockets = websockets or []
     grpc = grpc or []
@@ -51,7 +51,7 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
     nav = "\n".join(
         f'<button class="tab" data-tab="{t["id"]}"><span class="kind {t["kind"].lower()}">{t["kind"]}</span>'
         f'<span class="lbl">{_esc(t["label"])}</span><span class="cnt">{t["count"]}</span></button>'
-        for t in tabs) or '<p class="empty">Nenhuma API encontrada nesta captura.</p>'
+        for t in tabs) or '<p class="empty">No API found in this capture.</p>'
 
     panels = []
     rest_specs = {}
@@ -65,31 +65,31 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
         tid = tabs[i]["id"]
         i += 1
         ops_rows = "\n".join(
-            f"<tr><td><code>{_esc(o.get('operationName') or '(sem nome)')}</code></td><td>{o['count']}</td>"
+            f"<tr><td><code>{_esc(o.get('operationName') or '(unnamed)')}</code></td><td>{o['count']}</td>"
             f"<td>{_esc(o.get('description', ''))}</td>"
             f"<td><details><summary>query</summary><pre>{_esc(o.get('query') or '')}</pre></details></td></tr>"
             for o in sorted(g["operations"], key=lambda o: -o["count"]))
         pq_rows = "\n".join(
-            f"<tr><td><code>{_esc(p.get('operationName') or '(sem nome)')}</code></td><td>{p['count']}</td>"
+            f"<tr><td><code>{_esc(p.get('operationName') or '(unnamed)')}</code></td><td>{p['count']}</td>"
             f"<td>{_esc(p.get('description', ''))}</td>"
             f"<td><code class='hash'>{_esc(p['sha256Hash'][:16])}…</code></td>"
-            f"<td><details><summary>variáveis</summary><pre>"
+            f"<td><details><summary>variables</summary><pre>"
             f"{_esc(json.dumps(p.get('variables_examples', [])[:1], ensure_ascii=False, indent=1))}</pre></details></td></tr>"
             for p in sorted(g["persisted"], key=lambda p: -p["count"]))
         mode = {
-            "introspection": "Schema completo (o servidor aceitou introspecção).",
-            "refused": "Schema parcial: o servidor recusou introspecção; reconstruído a partir das queries e respostas.",
-        }.get(g["mode"], "Schema parcial (introspecção não tentada); reconstruído a partir das queries e respostas.")
+            "introspection": "Full schema (the server accepted introspection).",
+            "refused": "Partial schema: the server refused introspection; rebuilt from queries and responses.",
+        }.get(g["mode"], "Partial schema (introspection not attempted); rebuilt from queries and responses.")
         panels.append(f"""<section class="panel" id="{tid}">
   <div class="gql">
     <h2>{_esc(g['endpoint'])}</h2>
     <p class="muted">{mode}</p>
-    <h3>Operações com texto <span class="pill">{len(g['operations'])}</span></h3>
-    {'<table><thead><tr><th>operação</th><th>vezes</th><th>descrição</th><th></th></tr></thead><tbody>' + ops_rows + '</tbody></table>' if ops_rows else '<p class="muted">Nenhuma.</p>'}
-    <h3>Queries persistidas só por hash <span class="pill">{len(g['persisted'])}</span></h3>
-    <p class="muted">O cliente mandou só o hash da query; o texto não aparece no tráfego. Os tipos dessas
-       operações foram deduzidos das respostas e aparecem marcados no schema.</p>
-    {'<table><thead><tr><th>operação</th><th>vezes</th><th>descrição</th><th>hash</th><th></th></tr></thead><tbody>' + pq_rows + '</tbody></table>' if pq_rows else '<p class="muted">Nenhuma.</p>'}
+    <h3>Operations with text <span class="pill">{len(g['operations'])}</span></h3>
+    {'<table><thead><tr><th>operation</th><th>count</th><th>description</th><th></th></tr></thead><tbody>' + ops_rows + '</tbody></table>' if ops_rows else '<p class="muted">None.</p>'}
+    <h3>Hash-only persisted queries <span class="pill">{len(g['persisted'])}</span></h3>
+    <p class="muted">The client sent only the query hash; the text does not appear in the traffic. The types of these
+       operations were inferred from the responses and are marked in the schema.</p>
+    {'<table><thead><tr><th>operation</th><th>count</th><th>description</th><th>hash</th><th></th></tr></thead><tbody>' + pq_rows + '</tbody></table>' if pq_rows else '<p class="muted">None.</p>'}
     <h3>Schema (SDL)</h3>
     <pre class="sdl">{_esc(g['sdl'])}</pre>
   </div>
@@ -99,13 +99,13 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
         tid = tabs[i]["id"]
         i += 1
         rows = _ws_rows(w["sent"], "sent") + "\n" + _ws_rows(w["received"], "received")
-        q = (" Parâmetros na URL: " + ", ".join(f"<code>{_esc(k)}</code>" for k in w["query"]) + ".") if w["query"] else ""
+        q = (" URL parameters: " + ", ".join(f"<code>{_esc(k)}</code>" for k in w["query"]) + ".") if w["query"] else ""
         panels.append(f"""<section class="panel" id="{tid}">
   <div class="gql">
     <h2>{_esc(w['url'])}</h2>
-    <p class="muted">WebSocket: {w['connections']} conexão(ões) vista(s).{q} Mensagens agrupadas pelo campo que
-       indica o tipo; o schema completo de cada uma está no <code>asyncapi-*.yaml</code>.</p>
-    <table><thead><tr><th>direção</th><th>mensagem</th><th>tipo</th><th>vezes</th><th></th></tr></thead>
+    <p class="muted">WebSocket: {w['connections']} connection(s) seen.{q} Messages grouped by the field that
+       indicates the type; the full schema of each one is in <code>asyncapi-*.yaml</code>.</p>
+    <table><thead><tr><th>direction</th><th>message</th><th>type</th><th>count</th><th></th></tr></thead>
     <tbody>{rows}</tbody></table>
   </div>
 </section>""")
@@ -116,33 +116,33 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
         rows = "\n".join(
             f"<tr><td><code>{_esc(m.service)}/{_esc(m.method)}</code></td><td>{m.count}</td>"
             f"<td>{len(m.request.fields)} → {len(m.response.fields)}</td>"
-            f"<td>{'stream' if m.streaming else 'unário'}</td>"
+            f"<td>{'stream' if m.streaming else 'unary'}</td>"
             f"<td>{_esc(', '.join(f'{k}×{v}' for k, v in sorted(m.statuses.items())))}</td></tr>"
             for m in g["methods"])
         panels.append(f"""<section class="panel" id="{tid}">
   <div class="gql">
     <h2>{_esc(g['host'])}</h2>
-    <p class="muted">gRPC-web: protobuf binário decodificado sem o .proto original. Números de campo e tipos de fio
-       são os vistos no tráfego; os nomes (<code>field_N</code>) são inventados.</p>
-    <table><thead><tr><th>método</th><th>vezes</th><th>campos (pedido → resposta)</th><th>modo</th><th>grpc-status</th></tr></thead>
+    <p class="muted">gRPC-web: binary protobuf decoded without the original .proto. Field numbers and wire types
+       are the ones seen in the traffic; the names (<code>field_N</code>) are made up.</p>
+    <table><thead><tr><th>method</th><th>count</th><th>fields (request → response)</th><th>mode</th><th>grpc-status</th></tr></thead>
     <tbody>{rows}</tbody></table>
-    <h3>.proto reconstruído</h3>
+    <h3>Reconstructed .proto</h3>
     <pre class="sdl">{_esc(g['proto'])}</pre>
   </div>
 </section>""")
 
     chips = "".join(f'<span class="chip">{c}</span>' for c in [
-        f"<b>{stats.get('requests', 0)}</b> requisições analisadas",
-        f"<b>{stats.get('rest_endpoints', 0)}</b> endpoints REST",
-        f"<b>{stats.get('graphql_ops', 0)}</b> operações GraphQL",
-        *([f"<b>{stats['ws_channels']}</b> canais WebSocket"] if stats.get("ws_channels") else []),
-        *([f"<b>{stats['grpc_methods']}</b> métodos gRPC-web"] if stats.get("grpc_methods") else []),
-        "revisado pelo <b>Claude</b>" if stats.get("llm") else "sem revisão por LLM",
-        "cookies e tokens <b>mascarados</b>",
+        f"<b>{stats.get('requests', 0)}</b> requests analyzed",
+        f"<b>{stats.get('rest_endpoints', 0)}</b> REST endpoints",
+        f"<b>{stats.get('graphql_ops', 0)}</b> GraphQL operations",
+        *([f"<b>{stats['ws_channels']}</b> WebSocket channels"] if stats.get("ws_channels") else []),
+        *([f"<b>{stats['grpc_methods']}</b> gRPC-web methods"] if stats.get("grpc_methods") else []),
+        "reviewed by <b>Claude</b>" if stats.get("llm") else "no LLM review",
+        "cookies and tokens <b>masked</b>",
     ])
 
     return f"""<!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>apirev · {_esc(site)}</title>
 <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
@@ -188,8 +188,8 @@ def build_report(site: str, openapi_docs: dict[str, dict], graphql: list[dict], 
   .empty {{ color:var(--muted); }}
 </style></head><body>
 <header class="hero">
-  <h1>{_esc(site)} — API reconstruída</h1>
-  <p>Documentação gerada pelo <b>apirev</b> em {date.today().strftime('%d/%m/%Y')} a partir do tráfego gravado no navegador. Nada vem de documentação oficial: tudo saiu do que o navegador conversou com o servidor.</p>
+  <h1>{_esc(site)} — reconstructed API</h1>
+  <p>Documentation generated by <b>apirev</b> on {date.today().isoformat()} from traffic recorded in the browser. Nothing comes from official documentation: everything was derived from what the browser exchanged with the server.</p>
   <div class="chips">{chips}</div>
 </header>
 <nav>{nav}</nav>

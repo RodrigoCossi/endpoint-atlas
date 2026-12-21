@@ -1,10 +1,10 @@
-"""apirev — engenharia reversa de APIs de sites → OpenAPI 3 / GraphQL SDL.
+"""apirev — reverse-engineer website APIs → OpenAPI 3 / GraphQL SDL.
 
-    apirev capture <url> [--profile roteiro.yaml] [--out site.har] [--headed] [--var k=v]
+    apirev capture <url> [--profile script.yaml] [--out site.har] [--headed] [--var k=v]
     apirev analyze <har> [--out out/] [--no-introspect] [--llm]
     apirev run <url>     (capture + analyze)
-    apirev login <url> [--state nome]   (login manual uma vez; capture/run --state reaproveitam)
-    apirev serve [--port 8765]          (recebe gravações da extensão apirev recorder)
+    apirev login <url> [--state name]   (log in by hand once; capture/run --state reuse it)
+    apirev serve [--port 8765]          (receives recordings from the apirev recorder extension)
 """
 from __future__ import annotations
 
@@ -37,18 +37,18 @@ def cmd_capture(args) -> dict:
     if args.state:
         from capture.session import load_state
         state = load_state(args.state)
-        print(f"Usando a sessão logada {state}")
+        print(f"Using logged-in session {state}")
     result = capture(args.url, args.har, load_profile(args.profile), args.headed, _vars(args.var),
                      ignore_robots=args.ignore_robots, state=state, explore=args.explore, goal=args.goal or "",
                      llm_backend=getattr(args, "llm_backend", "auto"))
-    print(f"\nHAR salvo em {result['har']}")
+    print(f"\nHAR saved to {result['har']}")
     return result
 
 
 def base_domain(url: str) -> str:
-    """Domínio "registrável" aproximado: os dois últimos rótulos (anilist.co, nytimes.com).
+    """Approximate "registrable" domain: the last two labels (anilist.co, nytimes.com).
 
-    Aproximação: erra em sufixos de dois níveis como .co.uk / .com.br (use --domain nesses casos).
+    Approximation: wrong for two-level suffixes such as .co.uk / .com.br (use --domain for those).
     """
     host = urlparse(url if "://" in url else "https://" + url).hostname or ""
     parts = host.split(".")
@@ -67,22 +67,22 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
         total = len(entries)
         entries = [e for e in entries if in_domain(e, domain)]
         sockets = [s for s in sockets if in_domain({"request": {"url": s["url"]}}, domain)]
-        log(f"Filtro de domínio {domain}: {len(entries)} de {total} requisições ficam "
-            "(anúncios e rastreadores de terceiros saem).")
+        log(f"Domain filter {domain}: {len(entries)} of {total} requests kept "
+            "(third-party ads and trackers dropped).")
     plugins = []
     for cls in registered():
         opts = {"introspect": introspect} if cls.name == "graphql" else {}
         plugins.append(cls(**opts))
     claimed = dispatch(entries, plugins)
 
-    log(f"{len(entries)} requisições; " + ", ".join(f"{k}: {len(v)}" for k, v in claimed.items()))
+    log(f"{len(entries)} requests; " + ", ".join(f"{k}: {len(v)}" for k, v in claimed.items()))
     summaries = {p.name: p.summary() for p in plugins}
 
     if llm:
         from llm.refine import apply_review, pick_backend, review, review_via_claude_code
 
         backend = pick_backend(llm_backend)
-        log(f"→ revisão com o Claude (Sonnet, via {'API' if backend == 'api' else 'assinatura do Claude Code'})…")
+        log(f"→ review with Claude (Sonnet, via {'API' if backend == 'api' else 'Claude Code subscription'})…")
         result = review(summaries) if backend == "api" else review_via_claude_code(summaries)
         rest = next((p for p in plugins if p.name == "rest"), None)
         gql = next((p for p in plugins if p.name == "graphql"), None)
@@ -93,8 +93,8 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
             json.dump(result, f, indent=1, ensure_ascii=False)
         llm_file = os.path.join(out_dir, "llm_review.json")
         for issue in result.get("grouping_issues", []):
-            log(f"  agrupamento? {issue}")
-        summaries = {p.name: p.summary() for p in plugins}  # reflete templates e nomes revisados
+            log(f"  grouping? {issue}")
+        summaries = {p.name: p.summary() for p in plugins}  # reflects revised templates and names
 
     from plugins.websocket import WebSocketAnalyzer
 
@@ -126,7 +126,7 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
     }
     grpc_p = next((p for p in plugins if p.name == "grpc-web"), None)
     stats["grpc_methods"] = len(grpc_p.methods) if grpc_p else 0
-    site = domain or (sorted(docs)[0] if docs else "captura")
+    site = domain or (sorted(docs)[0] if docs else "capture")
     report_path = os.path.join(out_dir, "report.html")
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(build_report(site, docs, gql_report, stats, ws.report(),
@@ -135,24 +135,24 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
 
     rest = summaries.get("rest", {}).get("endpoints", [])
     gql = summaries.get("graphql", {}).get("endpoints", [])
-    log(f"\nREST: {len(rest)} endpoints em {len({e['host'] for e in rest})} hosts")
+    log(f"\nREST: {len(rest)} endpoints on {len({e['host'] for e in rest})} hosts")
     for e in sorted(rest, key=lambda e: -e["count"])[:25]:
         log(f"{e['count']:4}  {e['method']:6} {e['host']}{e['path']}")
     log(f"GraphQL: {len(gql)} endpoints")
     for g in gql:
-        mode = "introspecção" if g["introspection"] else "reconstruído"
-        log(f"  {g['endpoint']}  ({mode}; {len(g['operations'])} operações, "
-            f"{len(g['persisted_hash_only'])} só por hash)")
+        mode = "introspection" if g["introspection"] else "reconstructed"
+        log(f"  {g['endpoint']}  ({mode}; {len(g['operations'])} operations, "
+            f"{len(g['persisted_hash_only'])} hash-only)")
     if grpc_p and grpc_p.methods:
-        log(f"gRPC-web: {len(grpc_p.methods)} métodos")
+        log(f"gRPC-web: {len(grpc_p.methods)} methods")
         for (h, svc, meth), m in sorted(grpc_p.methods.items()):
             log(f"  {m.count:4}  {h}/{svc}/{meth}")
     if ws.channels:
-        log(f"WebSocket: {len(ws.channels)} canais")
+        log(f"WebSocket: {len(ws.channels)} channels")
         for ch in ws.summary()["channels"]:
             types = ", ".join(f"{g['name']}×{g['count']}" for g in ch["sent"] + ch["received"])
-            log(f"  {ch['host']}{ch['path']}  ({ch['connections']} conexões; {types[:200]})")
-    log("\nArquivos:")
+            log(f"  {ch['host']}{ch['path']}  ({ch['connections']} connections; {types[:200]})")
+    log("\nFiles:")
     for w in written:
         log(f"  {os.path.relpath(w)}")
     return {"written": written, "summaries": summaries}
@@ -164,41 +164,41 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def capture_args(p):
-        p.add_argument("url", nargs="?", help="URL inicial (opcional se o roteiro tiver 'start')")
-        p.add_argument("--profile", help="roteiro de ações em YAML (ex.: profiles/nyt.yaml)")
-        p.add_argument("--har", default="capture.har", help="arquivo HAR de saída")
-        p.add_argument("--headed", action="store_true", help="abre a janela do navegador")
-        p.add_argument("--var", action="append", help="variável do roteiro, ex.: --var query=climate")
+        p.add_argument("url", nargs="?", help="start URL (optional if the profile has 'start')")
+        p.add_argument("--profile", help="YAML action profile (e.g. profiles/nyt.yaml)")
+        p.add_argument("--har", default="capture.har", help="output HAR file")
+        p.add_argument("--headed", action="store_true", help="show the browser window")
+        p.add_argument("--var", action="append", help="profile variable, e.g. --var query=climate")
         p.add_argument("--ignore-robots", action="store_true",
-                       help="não respeita o robots.txt do site (padrão: respeita)")
-        p.add_argument("--state", help="sessão salva por 'apirev login' (nome ou caminho .json)")
+                       help="ignore the site's robots.txt (default: obey it)")
+        p.add_argument("--state", help="session saved by 'apirev login' (name or .json path)")
         p.add_argument("--explore", type=int, default=0, metavar="N",
-                       help="o Claude explora o site sozinho por até N ações, buscando endpoints novos")
-        p.add_argument("--goal", help="foco da exploração, ex.: 'busca e páginas de produto'")
+                       help="let Claude explore the site on its own for up to N actions, looking for new endpoints")
+        p.add_argument("--goal", help="exploration focus, e.g. 'search and product pages'")
 
     def analyze_args(p):
-        p.add_argument("--out", default="out", help="pasta de saída")
+        p.add_argument("--out", default="out", help="output folder")
         p.add_argument("--no-introspect", action="store_true",
-                       help="não manda a query de introspecção aos endpoints GraphQL")
+                       help="don't send the introspection query to GraphQL endpoints")
         p.add_argument("--llm", action="store_true",
-                       help="revisão opcional com o Claude (precisa de ANTHROPIC_API_KEY)")
+                       help="optional review with Claude (needs ANTHROPIC_API_KEY)")
         p.add_argument("--llm-backend", choices=["auto", "api", "claude-code"], default="auto",
-                       help="auto: API se houver ANTHROPIC_API_KEY, senão a assinatura do Claude Code")
-        p.add_argument("--domain", help="só analisa este domínio e subdomínios (ex.: anilist.co). "
-                       "No run, o padrão é o domínio do site")
-        p.add_argument("--all-hosts", action="store_true", help="não filtra por domínio")
+                       help="auto: API if ANTHROPIC_API_KEY is set, otherwise the Claude Code subscription")
+        p.add_argument("--domain", help="only analyze this domain and its subdomains (e.g. anilist.co). "
+                       "For run, defaults to the site's domain")
+        p.add_argument("--all-hosts", action="store_true", help="don't filter by domain")
 
-    p = sub.add_parser("capture", help="navega e grava um HAR")
+    p = sub.add_parser("capture", help="browse and record a HAR")
     capture_args(p)
     p.add_argument("--llm-backend", choices=["auto", "api", "claude-code"], default="auto")
-    p = sub.add_parser("analyze", help="lê um ou mais HARs e gera OpenAPI/SDL")
-    p.add_argument("har", nargs="+", help="um ou mais arquivos HAR (sessões somadas)")
+    p = sub.add_parser("analyze", help="read one or more HARs and generate OpenAPI/SDL")
+    p.add_argument("har", nargs="+", help="one or more HAR files (sessions are merged)")
     analyze_args(p)
-    p = sub.add_parser("login", help="abre o navegador para você entrar no site; salva a sessão")
+    p = sub.add_parser("login", help="open the browser so you can log in to the site; saves the session")
     p.add_argument("url")
-    p.add_argument("--state", help="nome da sessão (padrão: domínio do site)")
-    p.add_argument("--timeout", type=float, default=15, help="minutos de espera (padrão 15)")
-    p = sub.add_parser("serve", help="serviço local para a extensão do navegador")
+    p.add_argument("--state", help="session name (default: the site's domain)")
+    p.add_argument("--timeout", type=float, default=15, help="minutes to wait (default 15)")
+    p = sub.add_parser("serve", help="local service for the browser extension")
     p.add_argument("--port", type=int, default=8765)
     p = sub.add_parser("run", help="capture + analyze")
     capture_args(p)
@@ -219,7 +219,7 @@ def main(argv=None):
     else:
         result = cmd_capture(args)
         if result["blocked"]:
-            print("Análise feita mesmo assim sobre o que foi capturado antes do bloqueio.\n")
+            print("Analyzing anyway what was captured before the block.\n")
         from capture.playwright_explorer import load_profile
         start = args.url or load_profile(args.profile).get("start", "")
         domain = None if args.all_hosts else (args.domain or base_domain(start))

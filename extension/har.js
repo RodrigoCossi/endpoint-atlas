@@ -1,12 +1,12 @@
-// Monta um HAR 1.2 a partir dos eventos do Chrome DevTools Protocol (domínio Network).
+// Builds a HAR 1.2 from Chrome DevTools Protocol events (Network domain).
 //
-// Por que o CDP e não chrome.webRequest: o webRequest não entrega o corpo das respostas nem os
-// frames de WebSocket. O CDP entrega os dois, e também os bytes exatos dos corpos de requisição
-// (postDataEntries), que o HAR do Playwright estraga quando são binários (gRPC-web).
+// Why CDP and not chrome.webRequest: webRequest delivers neither response bodies nor
+// WebSocket frames. CDP delivers both, plus the exact bytes of request bodies
+// (postDataEntries), which Playwright's HAR mangles when they are binary (gRPC-web).
 //
-// Extensões ao HAR (as mesmas do "Save all as HAR" do DevTools do Chrome, que o apirev lê):
+// HAR extensions (the same as Chrome DevTools' "Save all as HAR", which apirev reads):
 //   _resourceType, _webSocketMessages [{type: send|receive, time, opcode, data}]
-//   request.postData._encoding = "base64" quando o corpo não é UTF-8 válido.
+//   request.postData._encoding = "base64" when the body is not valid UTF-8.
 
 const BODY_TYPES = new Set(["XHR", "Fetch", "Document", "EventSource", "Other", "Preflight", "Ping"]);
 const BODY_MIME = /json|graphql|grpc|protobuf|x-www-form|text\/plain|xml/i;
@@ -29,7 +29,7 @@ function bytesToB64(bytes) {
 }
 
 function headerList(obj) {
-  // O CDP junta headers repetidos (Set-Cookie) com "\n"; o HAR quer uma linha por valor.
+  // CDP joins repeated headers (Set-Cookie) with "\n"; HAR wants one line per value.
   const out = [];
   for (const [name, value] of Object.entries(obj || {})) {
     for (const v of String(value).split("\n")) out.push({ name, value: v });
@@ -65,14 +65,14 @@ function postData(request) {
 
 export class HarBuilder {
   constructor() {
-    this.recs = new Map();       // "tab:requestId" → requisição em andamento
-    this.extraReq = new Map();   // headers reais enviados (com Cookie), às vezes chegam antes
-    this.extraResp = new Map();  // headers reais recebidos (com Set-Cookie)
+    this.recs = new Map();       // "tab:requestId" → request in progress
+    this.extraReq = new Map();   // real headers sent (with Cookie), sometimes arrive first
+    this.extraResp = new Map();  // real headers received (with Set-Cookie)
     this.entries = [];
     this.sockets = new Map();
     this.pending = new Set();
     this.stats = { requests: 0, api: 0, frames: 0, sockets: 0, hosts: new Set() };
-    this.apiLog = [];            // chamadas de API desde a última leitura (para o explorador medir novidade)
+    this.apiLog = [];            // API calls since the last read (for the explorer to measure novelty)
     this.lastActivity = Date.now();
   }
 
@@ -240,14 +240,14 @@ export class HarBuilder {
   }
 
   async settle(timeoutMs = 4000) {
-    // Espera os corpos pedidos ao navegador (getResponseBody) antes de desanexar o depurador.
+    // Wait for bodies requested from the browser (getResponseBody) before detaching the debugger.
     const all = Promise.allSettled([...this.pending]);
     await Promise.race([all, new Promise((r) => setTimeout(r, timeoutMs))]);
   }
 
   toHar(version) {
     const entries = [...this.entries];
-    // Requisições ainda abertas (streaming, long-poll): entram com o que já se sabe.
+    // Requests still open (streaming, long-poll): included with what is known so far.
     for (const rec of this.recs.values()) if (rec.response) entries.push(this._entry(rec));
     for (const ws of this.sockets.values()) {
       entries.push({

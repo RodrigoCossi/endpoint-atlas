@@ -1,11 +1,11 @@
-"""Plugin GraphQL: introspecção quando o endpoint deixa; senão, schema parcial reconstruído.
+"""GraphQL plugin: introspection when the endpoint allows it; otherwise a reconstructed partial schema.
 
-Por endpoint (host+caminho):
-1. Tenta a introspecção (`__schema`). Se responder, salva o schema completo (SDL + JSON).
-2. Se não, reconstrói um schema parcial juntando as seleções das queries capturadas com as formas
-   das respostas (`__typename` dá o nome real do tipo quando o cliente pede).
-3. Queries persistidas só por hash: registra hash, variáveis e forma da resposta, marcadas como
-   "sem texto da query".
+Per endpoint (host+path):
+1. Tries introspection (`__schema`). If it answers, saves the full schema (SDL + JSON).
+2. If not, rebuilds a partial schema by combining the selections of the captured queries with the
+   shapes of the responses (`__typename` gives the real type name when the client asks for it).
+3. Hash-only persisted queries: records hash, variables and response shape, marked as
+   "no query text".
 """
 from __future__ import annotations
 
@@ -40,13 +40,13 @@ from .gql_lang import (
     parse,
 )
 
-NO_QUERY_TEXT = "sem texto da query"
+NO_QUERY_TEXT = "no query text"
 
-# ---------------------------------------------------------------- detecção e extração
+# ---------------------------------------------------------------- detection and extraction
 
 
 def _payloads(entry: dict) -> list[dict]:
-    """Payloads GraphQL da requisição (POST JSON, POST em lote ou GET com query string)."""
+    """GraphQL payloads of the request (JSON POST, batched POST or GET with query string)."""
     body = request_json(entry)
     if isinstance(body, dict):
         return [body]
@@ -85,7 +85,7 @@ def is_graphql(entry: dict) -> bool:
     return any(_is_gql_payload(p) for p in _payloads(entry))
 
 
-# ---------------------------------------------------------------- operações capturadas
+# ---------------------------------------------------------------- captured operations
 
 
 @dataclass
@@ -121,7 +121,7 @@ def extract_ops(entry: dict) -> list[CapturedOp]:
     return ops
 
 
-# ---------------------------------------------------------------- reconstrução
+# ---------------------------------------------------------------- reconstruction
 
 
 def _pascal(name: str) -> str:
@@ -169,7 +169,7 @@ def _literal_type(v: Any) -> str:
 
 
 def _better(old: str | None, new: str) -> str:
-    """Junta duas observações do mesmo campo: o tipo conhecido vence `Unknown`."""
+    """Combines two observations of the same field: the known type beats `Unknown`."""
     if not old:
         return new
     if "Unknown" in new and "Unknown" not in old:
@@ -185,7 +185,7 @@ def _better(old: str | None, new: str) -> str:
 class FieldInfo:
     type: str | None = None
     args: dict[str, str] = field(default_factory=dict)
-    # "query": visto numa seleção com texto; "response": só deduzido de uma resposta (query por hash).
+    # "query": seen in a selection with text; "response": only inferred from a response (hash-only query).
     sources: set[str] = field(default_factory=set)
 
 
@@ -193,7 +193,7 @@ class SchemaBuilder:
     def __init__(self):
         self.types: dict[str, dict[str, FieldInfo]] = defaultdict(dict)
         self.unions: dict[str, set[str]] = defaultdict(set)
-        self.abstract: dict[str, set[str]] = defaultdict(set)  # condição de fragmento → concretos
+        self.abstract: dict[str, set[str]] = defaultdict(set)  # fragment condition → concrete types
         self.op_count = 0
         self.response_only_ops: list[str] = []
 
@@ -232,15 +232,15 @@ class SchemaBuilder:
                 if not cond or cond == type_name:
                     self._walk(sub, items, type_name, fragments, var_defs)
                     continue
-                # Fragmento para outro tipo (interface/união ou outro concreto): só vale para
-                # os objetos que trouxeram os campos dele.
+                # Fragment on another type (interface/union or another concrete type): only applies
+                # to the objects that returned its fields.
                 keys = {s.key for s in sub if isinstance(s, Field)}
                 applicable = [d for d in items if not keys or any(k in d for k in keys)]
                 if applicable:
                     self.abstract[cond].add(type_name)
                     self._walk(sub, applicable, type_name, fragments, var_defs)
                 elif not items:
-                    # Sem dados: documenta os campos no tipo da condição.
+                    # No data: document the fields on the condition type.
                     self._walk(sub, [], cond, fragments, var_defs)
 
     def _field(self, sel: Field, items, type_name, fields, fragments, var_defs):
@@ -286,7 +286,7 @@ class SchemaBuilder:
             self.unions[child].add(old)
             fi.type = f"[{child}]" if list_wrap else child
         else:
-            # Dois tipos-objeto diferentes no mesmo campo, em capturas diferentes → união.
+            # Two different object types on the same field, in different captures → union.
             u = f"{_pascal(sel.name)}Union"
             self.unions[u].update({old, child})
             fi.type = f"[{u}]" if list_wrap else u
@@ -302,10 +302,10 @@ class SchemaBuilder:
             self._walk(sel.selections, group, tname, fragments, var_defs)
 
     def add_response_only(self, op: CapturedOp) -> bool:
-        """Query persistida sem texto: deduz tipos e campos só pela resposta.
+        """Persisted query without text: infers types and fields from the response alone.
 
-        Sem o texto não há argumentos nem aliases conhecidos (uma chave da resposta pode ser um
-        alias); os campos deduzidos assim ficam marcados no SDL.
+        Without the text, arguments and aliases are unknown (a response key may be an
+        alias); fields inferred this way are marked in the SDL.
         """
         data = op.response.get("data") if isinstance(op.response, dict) else None
         if not isinstance(data, dict) or not data:
@@ -314,7 +314,7 @@ class SchemaBuilder:
         root = "Mutation" if re.search(r"mutation$|^(update|create|delete|set|add|remove|send|connect)",
                                         name, re.I) else "Query"
         self._walk_data(data, root)
-        self.response_only_ops.append(name or "(sem nome)")
+        self.response_only_ops.append(name or "(unnamed)")
         return True
 
     def _walk_data(self, obj: dict, type_name: str):
@@ -359,7 +359,7 @@ class SchemaBuilder:
             members = sorted(self.abstract.get(tname, ()))
             if not fields:
                 continue
-            note = f"  # visto como fragmento em: {', '.join(members)}" if members else ""
+            note = f"  # seen as a fragment on: {', '.join(members)}" if members else ""
             lines.append(f"type {tname} {{{note}")
             for fname, fi in sorted(fields.items()):
                 ftype = fi.type or "Unknown"
@@ -367,7 +367,7 @@ class SchemaBuilder:
                 if fi.args:
                     args = "(" + ", ".join(f"{a}: {t}" for a, t in sorted(fi.args.items())) + ")"
                 uses_unknown |= "Unknown" in ftype or "Unknown" in args
-                note = "  # ← resposta" if fi.sources == {"response"} else ""
+                note = "  # ← from response" if fi.sources == {"response"} else ""
                 lines.append(f"  {fname}{args}: {ftype}{note}")
             lines.append("}")
             lines.append("")
@@ -375,13 +375,13 @@ class SchemaBuilder:
             lines.append(f"union {uname} = {' | '.join(sorted(members))}")
             lines.append("")
         if uses_unknown:
-            # `lines` começa com [header, ""] quando há cabeçalho.
+            # `lines` starts with [header, ""] when there is a header.
             lines.insert(2 if header else 0,
-                         "scalar Unknown  # tipo não observado (só null, enum ou input object)\n")
+                         "scalar Unknown  # type not observed (only null, enum or input object)\n")
         return "\n".join(lines).rstrip() + "\n"
 
 
-# ---------------------------------------------------------------- introspecção
+# ---------------------------------------------------------------- introspection
 
 INTROSPECTION_QUERY = """
 query IntrospectionQuery {
@@ -503,7 +503,7 @@ def http_post_json(url: str, body: dict, headers: dict) -> Any:
         return json.loads(r.read().decode("utf-8", errors="replace"))
 
 
-# Headers de cliente que costumam ser exigidos pelo gateway e não são segredo.
+# Client headers that gateways often require and that are not secrets.
 _CLIENT_HEADER_RE = re.compile(r"^(x-|apollo|apollographql-|nyt-|client-|graphql-)", re.I)
 
 
@@ -542,7 +542,7 @@ class GraphQLPlugin(Plugin):
         self.introspect = introspect
         self.post = post
         self.endpoints: dict[str, EndpointState] = {}
-        # Preenchido pelo passo com LLM: (endpoint, operationName) → descrição.
+        # Filled in by the LLM step: (endpoint, operationName) → description.
         self.descriptions: dict[tuple, str] = {}
 
     def detect(self, entry: dict) -> bool:
@@ -560,11 +560,11 @@ class GraphQLPlugin(Plugin):
                 st.introspection_tried = True
                 st.introspection = try_introspection(st.url, st.headers, self.post)
 
-    # ------------------------------------------------------------ análise por endpoint
+    # ------------------------------------------------------------ per-endpoint analysis
 
     @staticmethod
     def resolve_hashes(ops: list[CapturedOp]) -> dict[str, str]:
-        """Queries persistidas automáticas (APQ): o cliente às vezes manda hash + texto uma vez."""
+        """Automatic persisted queries (APQ): the client sometimes sends hash + text once."""
         known = {}
         for op in ops:
             if op.sha256 and op.query:
@@ -617,7 +617,7 @@ class GraphQLPlugin(Plugin):
 
     def emit(self, out_dir: str) -> list[str]:
         written = []
-        self.report = []  # usado pelo relatório HTML
+        self.report = []  # used by the HTML report
         for url, st in sorted(self.endpoints.items()):
             d = os.path.join(out_dir, "graphql-" + re.sub(r"[^A-Za-z0-9.-]+", "_", url.split("://", 1)[-1]).strip("_"))
             os.makedirs(d, exist_ok=True)
@@ -632,7 +632,7 @@ class GraphQLPlugin(Plugin):
             if st.introspection:
                 p = os.path.join(d, "schema.graphql")
                 with open(p, "w", encoding="utf-8") as f:
-                    sdl = f"# Schema COMPLETO obtido por introspecção em {url}\n\n" + introspection_to_sdl(st.introspection)
+                    sdl = f"# FULL schema obtained by introspection at {url}\n\n" + introspection_to_sdl(st.introspection)
                     f.write(sdl)
                 written.append(p)
                 p = os.path.join(d, "introspection.json")
@@ -641,14 +641,14 @@ class GraphQLPlugin(Plugin):
                 written.append(p)
             else:
                 b = self.reconstruct(st)
-                why = "introspecção recusada" if st.introspection_tried else "introspecção não tentada"
+                why = "introspection refused" if st.introspection_tried else "introspection not attempted"
                 header = (
-                    f"# Schema PARCIAL reconstruído pelo apirev para {url}\n"
-                    f"# ({why}; {b.op_count} capturas com texto da query, {len(persisted)} queries só por hash,\n"
-                    f"#  {len(set(b.response_only_ops))} delas com tipos deduzidos só pela resposta)\n"
-                    "# Só contém o que o cliente pediu. Nulidade desconhecida: todos os campos anuláveis.\n"
-                    "# Campos com `# ← resposta` vieram só de respostas (query sem texto): argumentos e\n"
-                    "# aliases desconhecidos; o nome pode ser um alias."
+                    f"# PARTIAL schema reconstructed by apirev for {url}\n"
+                    f"# ({why}; {b.op_count} captures with query text, {len(persisted)} hash-only queries,\n"
+                    f"#  {len(set(b.response_only_ops))} of them with types inferred from the response alone)\n"
+                    "# Only contains what the client requested. Nullability unknown: all fields nullable.\n"
+                    "# Fields marked `# ← from response` came only from responses (query without text):\n"
+                    "# arguments and aliases unknown; the name may be an alias."
                 )
                 p = os.path.join(d, "schema.partial.graphql")
                 sdl = b.to_sdl(header)

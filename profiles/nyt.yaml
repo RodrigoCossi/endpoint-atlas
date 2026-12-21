@@ -1,4 +1,4 @@
-# Roteiro equivalente ao nyt_capture.py: home → matérias → busca + "Show More".
+# Profile equivalent to nyt_capture.py: home → articles → search + "Show More".
 start: https://www.nytimes.com
 vars:
   query: artificial intelligence

@@ -1,4 +1,4 @@
-"""Plugin REST: agrupa por host+método+caminho, gera templates de caminho, infere schemas → OpenAPI 3.0."""
+"""REST plugin: groups by host+method+path, builds path templates, infers schemas → OpenAPI 3.0."""
 from __future__ import annotations
 
 import os
@@ -22,21 +22,21 @@ from core.har import (
 from core.openapi import extract_components
 from core.plugin import Plugin, register
 
-# ---------------------------------------------------------------- templates de caminho
+# ---------------------------------------------------------------- path templates
 
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 INT_RE = re.compile(r"^\d+$")
 HEX_RE = re.compile(r"^[0-9a-f]{16,}$", re.I)
-# Base64url/ids opacos: longos, com dígitos e letras, sem hífen de palavra.
+# Base64url/opaque ids: long, with digits and letters, no word hyphens.
 OPAQUE_RE = re.compile(r"^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9_=]{20,}$")
 SLUG_MIN_LEN = 30
 SLUG_MIN_HYPHENS = 3
-# Quantos valores diferentes numa mesma posição bastam para virar parâmetro.
+# How many distinct values at one position are enough to make it a parameter.
 MERGE_MIN_VARIANTS = 3
 
 
 def classify_segment(seg: str) -> str | None:
-    """Nome do parâmetro se o segmento parece variável; None se parece fixo."""
+    """Parameter name if the segment looks variable; None if it looks fixed."""
     if not seg:
         return None
     base, dot, ext = seg.rpartition(".")
@@ -73,7 +73,7 @@ def _singular(word: str) -> str:
 
 
 def _param_name(kind: str, prev: str | None) -> str:
-    """`/articles/123` → articleId; sem contexto útil → id."""
+    """`/articles/123` → articleId; no useful context → id."""
     if kind == "id" and prev and not prev.startswith("{") and not INT_RE.match(prev):
         s = _singular(prev)
         if s:
@@ -82,7 +82,7 @@ def _param_name(kind: str, prev: str | None) -> str:
 
 
 def template_path(path: str) -> str:
-    """Primeira passada: heurística segmento a segmento."""
+    """First pass: segment-by-segment heuristic."""
     segs = path.split("/")
     used: set[str] = set()
     out = []
@@ -98,10 +98,10 @@ def template_path(path: str) -> str:
 
 
 def merge_templates(paths: list[str], min_variants: int = MERGE_MIN_VARIANTS) -> dict[str, str]:
-    """Segunda passada: caminhos que só diferem num segmento viram um template.
+    """Second pass: paths that differ in only one segment become one template.
 
-    Devolve {caminho original → template}. Só funde quando a posição tem pelo menos
-    `min_variants` valores distintos (evita fundir /users/me com /users/settings).
+    Returns {original path → template}. Only merges when the position has at least
+    `min_variants` distinct values (avoids merging /users/me with /users/settings).
     """
     mapping = {p: p for p in paths}
     changed = True
@@ -142,16 +142,16 @@ def merge_templates(paths: list[str], min_variants: int = MERGE_MIN_VARIANTS) ->
     return mapping
 
 
-# ---------------------------------------------------------------- params e headers
+# ---------------------------------------------------------------- params and headers
 
-# Headers que todo navegador manda; não documentam nada da API.
+# Headers every browser sends; they document nothing about the API.
 BROWSER_HEADERS = {
     "accept-encoding", "accept-language", "connection", "host", "user-agent", "referer",
     "origin", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "sec-fetch-dest",
     "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user", "upgrade-insecure-requests",
     "cache-control", "pragma", "priority", "content-length", "dnt", "te", "if-none-match",
     "if-modified-since", "range",
-    # Cookies são gerenciados pelo navegador, não são parâmetro da API (e travariam o "Try it out").
+    # Cookies are managed by the browser, not an API parameter (and would break "Try it out").
     "cookie",
 }
 
@@ -165,9 +165,9 @@ def _value_schema(values: list[str]) -> dict:
 
 
 def describe_params(samples: list[dict[str, str]], total: int) -> list[dict]:
-    """Classifica cada parâmetro como fixo (um valor só) ou variável.
+    """Classifies each parameter as fixed (a single value) or variable.
 
-    `samples`: um dict nome→valor por requisição. `total`: número de requisições.
+    `samples`: one name→value dict per request. `total`: number of requests.
     """
     names: dict[str, list[str]] = defaultdict(list)
     for s in samples:
@@ -186,17 +186,17 @@ def describe_params(samples: list[dict[str, str]], total: int) -> list[dict]:
             "schema": _value_schema([v for v in distinct if v != MASK]),
         }
         if secret:
-            p["description"] = "Valor sensível (mascarado na captura)."
+            p["description"] = "Sensitive value (masked in the capture)."
             p["example"] = MASK
         elif single:
-            p["description"] = "Visto em uma só captura (não dá para dizer se é fixo)."
+            p["description"] = "Seen in a single capture (cannot tell whether it is fixed)."
             p["example"] = distinct[0][:80]
         elif fixed:
-            p["description"] = f"Fixo em todas as {len(values)} capturas."
+            p["description"] = f"Fixed across all {len(values)} captures."
             p["schema"]["enum"] = [distinct[0]]
             p["example"] = distinct[0]
         else:
-            p["description"] = f"Varia: {len(distinct)} valores distintos em {len(values)} capturas."
+            p["description"] = f"Varies: {len(distinct)} distinct values in {len(values)} captures."
             p["example"] = distinct[0][:80]
         if p.get("example") not in (None, MASK) and p["schema"]["type"] == "integer":
             p["example"] = int(p["example"])
@@ -206,19 +206,19 @@ def describe_params(samples: list[dict[str, str]], total: int) -> list[dict]:
     return out
 
 
-# ---------------------------------------------------------------- autenticação e discriminadores
+# ---------------------------------------------------------------- authentication and discriminators
 
-# Headers de chave de API que viram securitySchemes (apiKey) em vez de parâmetro.
+# API key headers that become securitySchemes (apiKey) instead of parameters.
 API_KEY_HEADERS = {"x-api-key", "api-key", "apikey", "x-auth-token", "x-access-token", "x-csrf-token",
                    "csrf-token", "x-xsrf-token"}
 
-# Nomes que costumam escolher "qual operação" num endpoint único (api.php?action=…, JSON-RPC "method").
+# Names that usually pick "which operation" on a single endpoint (api.php?action=…, JSON-RPC "method").
 DISCRIMINATOR_NAMES = {"action", "op", "operation", "method", "cmd", "command", "fn", "func", "function",
                        "do", "task", "endpoint", "query_type", "request_type", "rpc"}
 
 
 def auth_scheme(header: str, value: str) -> tuple[str, dict] | None:
-    """(nome, securityScheme) para um header de autenticação observado (valor já mascarado)."""
+    """(name, securityScheme) for an observed authentication header (value already masked)."""
     h = header.lower()
     if h == "authorization":
         word = value.split(" ", 1)[0].lower() if " " in value else ""
@@ -229,7 +229,7 @@ def auth_scheme(header: str, value: str) -> tuple[str, dict] | None:
         label = word.capitalize() if word else "Authorization"
         return f"authorization{label}", {
             "type": "apiKey", "in": "header", "name": "Authorization",
-            "description": f"Header Authorization com esquema '{word or '?'}' (valor mascarado na captura).",
+            "description": f"Authorization header with scheme '{word or '?'}' (value masked in the capture).",
         }
     if h in API_KEY_HEADERS:
         name = re.sub(r"[^A-Za-z0-9]+", " ", header).title().replace(" ", "")
@@ -238,7 +238,7 @@ def auth_scheme(header: str, value: str) -> tuple[str, dict] | None:
 
 
 def find_discriminator(samples: list[dict]) -> str | None:
-    """Parâmetro (query ou campo do corpo) que escolhe a operação, se houver."""
+    """Parameter (query or body field) that picks the operation, if any."""
     seen: dict[str, set] = defaultdict(set)
     count: dict[str, int] = defaultdict(int)
     for s in samples:
@@ -246,13 +246,13 @@ def find_discriminator(samples: list[dict]) -> str | None:
             if k.lower() in DISCRIMINATOR_NAMES and isinstance(v, str) and v and v != MASK:
                 seen[k].add(v)
                 count[k] += 1
-    # Precisa estar em todas as amostras; o com mais valores distintos ganha.
+    # Must be present in every sample; the one with the most distinct values wins.
     cands = [k for k in seen if count[k] == len(samples)]
     return max(cands, key=lambda k: len(seen[k])) if cands else None
 
 
 def _example_or_none(value):
-    """Exemplo real encurtado; None se ainda ficar grande demais para um documento."""
+    """Shortened real example; None if it is still too large for a document."""
     import json as _json
     ex = js.trim_example(value)
     return ex if len(_json.dumps(ex, ensure_ascii=False)) <= 20000 else None
@@ -281,7 +281,7 @@ class Endpoint:
     query_samples: list[dict] = field(default_factory=list)
     header_samples: list[dict] = field(default_factory=list)
     samples: list[Sample] = field(default_factory=list)
-    security: dict[str, dict] = field(default_factory=dict)  # nome → securityScheme
+    security: dict[str, dict] = field(default_factory=dict)  # name → securityScheme
 
 
 @register
@@ -292,11 +292,11 @@ class RestPlugin(Plugin):
     def __init__(self, **options):
         super().__init__(**options)
         self.endpoints: dict[tuple, Endpoint] = {}
-        # Preenchido pelo passo com LLM: (host, método, template) → summary/description/param_renames.
+        # Filled in by the LLM step: (host, method, template) → summary/description/param_renames.
         self.overrides: dict[tuple, dict] = {}
 
     def detect(self, entry: dict) -> bool:
-        # Tudo o que chega aqui já passou pelo filtro de JSON e não foi reivindicado pelo GraphQL.
+        # Everything that reaches here already passed the JSON filter and was not claimed by GraphQL.
         return True
 
     def ingest(self, entries: list[dict]) -> None:
@@ -338,7 +338,7 @@ class RestPlugin(Plugin):
                                  str(e["response"].get("status", 0)), response_json(e)))
 
     def retemplate(self, host: str, method: str, old: str, new: str) -> bool:
-        """Troca o template de um endpoint (sugestão do LLM), só se casar com todos os caminhos vistos."""
+        """Replaces an endpoint's template (LLM suggestion), only if it matches every path seen."""
         ep = self.endpoints.get((host, method, old))
         if ep is None or old == new or not new.startswith("/"):
             return False
@@ -350,7 +350,7 @@ class RestPlugin(Plugin):
         if target is None:
             ep.template = new
             self.endpoints[(host, method, new)] = ep
-        else:  # funde com um endpoint que já tinha esse template
+        else:  # merge with an endpoint that already had this template
             target.raw_paths |= ep.raw_paths
             target.count += ep.count
             target.query_samples += ep.query_samples
@@ -362,7 +362,7 @@ class RestPlugin(Plugin):
     # ------------------------------------------------------------ OpenAPI
 
     def _body_schemas(self, samples: list[Sample]) -> tuple[dict, dict]:
-        """(requestBody, responses) a partir de um conjunto de amostras."""
+        """(requestBody, responses) from a set of samples."""
         req_json, req_form, req_ex, form_ex = {}, [], None, None
         responses: dict[str, dict] = {}
         examples: dict[str, object] = {}
@@ -395,7 +395,7 @@ class RestPlugin(Plugin):
             body["application/x-www-form-urlencoded"] = {"schema": schema, "example": form_ex}
         out_responses = {}
         for status, sch in sorted(responses.items()):
-            r: dict = {"description": f"Status {status} observado."}
+            r: dict = {"description": f"Status {status} observed."}
             if sch:
                 media = {"schema": js.finalize(sch)}
                 ex = _example_or_none(examples.get(status))
@@ -422,14 +422,14 @@ class RestPlugin(Plugin):
         op: dict = {
             "operationId": _operation_id(ep),
             "summary": f"{ep.method} {ep.template}",
-            "description": f"Visto {ep.count}x. Exemplos: " + ", ".join(examples),
+            "description": f"Seen {ep.count}x. Examples: " + ", ".join(examples),
         }
         if params:
             op["parameters"] = params
         if ep.security:
             op["security"] = [{name: []} for name in sorted(ep.security)]
 
-        # Discriminador: o mesmo caminho faz operações diferentes conforme um parâmetro.
+        # Discriminator: the same path performs different operations depending on a parameter.
         disc_src = [{**s.query, **(s.body if isinstance(s.body, dict) else {})} for s in ep.samples]
         disc = find_discriminator(disc_src)
         variants = defaultdict(list)
@@ -438,9 +438,9 @@ class RestPlugin(Plugin):
                 variants[src[disc]].append(s)
         if disc and len(variants) >= 2:
             names = sorted(variants)
-            op["description"] += (f"\n\nEndpoint multiuso: `{disc}` escolhe a operação "
-                                  f"({len(names)} vistas: {', '.join(names)}). "
-                                  "Cada variante tem a resposta descrita em x-apirev-variants.")
+            op["description"] += (f"\n\nMulti-purpose endpoint: `{disc}` picks the operation "
+                                  f"({len(names)} seen: {', '.join(names)}). "
+                                  "Each variant's response is described in x-apirev-variants.")
             op["x-apirev-discriminator"] = disc
             op["x-apirev-variants"] = []
             merged_req, merged_resp = {}, {}
@@ -461,7 +461,7 @@ class RestPlugin(Plugin):
             responses = {}
             for status in sorted({st for v in op["x-apirev-variants"] for st in v["responses"]}):
                 schemas = merged_resp.get(status, [])
-                r = {"description": f"Status {status} observado; formato depende de `{disc}`."}
+                r = {"description": f"Status {status} observed; shape depends on `{disc}`."}
                 if schemas:
                     r["content"] = {"application/json": {
                         "schema": schemas[0] if len(schemas) == 1 else {"oneOf": schemas}}}
@@ -471,7 +471,7 @@ class RestPlugin(Plugin):
 
         if req_body:
             op["requestBody"] = req_body
-        op["responses"] = responses or {"default": {"description": "Sem resposta capturada."}}
+        op["responses"] = responses or {"default": {"description": "No response captured."}}
 
         ov = self.overrides.get((ep.host, ep.method, ep.template))
         if ov:
@@ -494,10 +494,10 @@ class RestPlugin(Plugin):
             doc = docs.setdefault(host, {
                 "openapi": "3.0.3",
                 "info": {
-                    "title": f"{host} (engenharia reversa)",
+                    "title": f"{host} (reverse-engineered)",
                     "version": "0.0.0-captured",
-                    "description": "Gerado pelo apirev a partir de tráfego capturado. "
-                                   "Valores sensíveis mascarados como ***.",
+                    "description": "Generated by apirev from captured traffic. "
+                                   "Sensitive values masked as ***.",
                 },
                 "servers": [{"url": f"{ep.scheme}://{host}"}],
                 "paths": {},

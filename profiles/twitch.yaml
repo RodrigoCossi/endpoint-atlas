@@ -1,5 +1,5 @@
-# Twitch: SPA sobre GraphQL (gql.twitch.tv), com queries persistidas por hash e POSTs em lote.
-# /search é proibido pelo robots.txt. Só diretório e categorias: páginas de canal tocam vídeo e incham o HAR.
+# Twitch: SPA on top of GraphQL (gql.twitch.tv), with hash-persisted queries and batched POSTs.
+# /search is disallowed by robots.txt. Directory and categories only: channel pages play video and bloat the HAR.
 start: https://www.twitch.tv
 steps:
   - goto: /directory

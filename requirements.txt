@@ -5,4 +5,4 @@ claude-agent-sdk>=0.2
 # dev
 pytest>=8
 openapi-spec-validator>=0.7
-grpcio-tools>=1.60  # só para o teste que compila o .proto gerado
+grpcio-tools>=1.60  # only for the test that compiles the generated .proto

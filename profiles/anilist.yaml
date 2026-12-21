@@ -1,4 +1,4 @@
-# AniList: SPA inteira sobre GraphQL público (graphql.anilist.co).
+# AniList: an entire SPA on top of public GraphQL (graphql.anilist.co).
 start: https://anilist.co
 vars:
   query: frieren

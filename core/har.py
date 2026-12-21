@@ -1,7 +1,7 @@
-"""Leitura de HAR, filtro de JSON e máscara de segredos.
+"""HAR reading, JSON filtering and secret masking.
 
-Todo o resto do apirev lê o tráfego por aqui. Nada sai deste módulo com cookie ou token em claro
-se passar por `mask_entry`.
+The rest of apirev reads traffic through here. Nothing that goes through `mask_entry` leaves this module
+with a cookie or token in clear text.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from urllib.parse import parse_qsl, urlparse
 
 MASK = "***"
 
-# Headers cujo valor nunca pode aparecer em nada gerado nem ir para o LLM.
+# Headers whose value must never appear in generated output or be sent to the LLM.
 SENSITIVE_HEADERS = {
     "cookie",
     "set-cookie",
@@ -33,7 +33,7 @@ SENSITIVE_HEADERS = {
     "x-amz-security-token",
 }
 
-# Nomes de campos/params/headers que parecem segredo (token, sessão, chave...).
+# Field/param/header names that look like secrets (token, session, key...).
 SENSITIVE_NAME_RE = re.compile(
     r"(token|secret|pass(?:w|code|phrase)|session|sess_id|sid$|^sid|auth|api[-_]?key|apikey|csrf|xsrf|signature|"
     r"^sig$|bearer|cookie|credential|private[-_]?key|integrity|device[-_]?id|client[-_]?session)",
@@ -46,7 +46,7 @@ def is_sensitive_name(name: str) -> bool:
     return n in SENSITIVE_HEADERS or bool(SENSITIVE_NAME_RE.search(n))
 
 
-# ---------------------------------------------------------------- leitura
+# ---------------------------------------------------------------- reading
 
 
 def load_entries(path: str) -> list[dict]:
@@ -100,7 +100,7 @@ def response_json(entry: dict) -> Any:
 
 
 def request_form(entry: dict) -> dict[str, str] | None:
-    """Corpo application/x-www-form-urlencoded como dict (None se não for formulário)."""
+    """application/x-www-form-urlencoded body as a dict (None if it is not a form)."""
     pd = entry["request"].get("postData") or {}
     if "x-www-form-urlencoded" not in (pd.get("mimeType") or "").lower():
         return None
@@ -110,14 +110,14 @@ def request_form(entry: dict) -> dict[str, str] | None:
 
 
 def mask_header_value(name: str, value: str) -> str:
-    """`Authorization: Bearer xyz` vira `Bearer ***`: o esquema documenta a autenticação, o token não."""
+    """`Authorization: Bearer xyz` becomes `Bearer ***`: the scheme documents the auth, the token does not."""
     if name.lower() in ("authorization", "proxy-authorization") and " " in value.strip():
         return value.strip().split(" ", 1)[0] + " " + MASK
     return MASK
 
 
 def is_json_entry(entry: dict) -> bool:
-    """Resposta JSON (pelo mimeType ou pelo conteúdo), ou requisição com corpo JSON."""
+    """JSON response (by mimeType or by content), or a request with a JSON body."""
     m = mime(entry).lower()
     if "json" in m:
         return True
@@ -138,7 +138,7 @@ def query_params(entry: dict) -> list[tuple[str, str]]:
 
 
 def header_map(headers: list[dict]) -> dict[str, str]:
-    """Headers como dict em minúsculas; HTTP/2 pseudo-headers (`:path`) ficam de fora."""
+    """Headers as a lowercase dict; HTTP/2 pseudo-headers (`:path`) are left out."""
     out: dict[str, str] = {}
     for h in headers or []:
         name = h.get("name", "")
@@ -148,11 +148,11 @@ def header_map(headers: list[dict]) -> dict[str, str]:
     return out
 
 
-# ---------------------------------------------------------------- máscara
+# ---------------------------------------------------------------- masking
 
 
 def mask_json(value: Any) -> Any:
-    """Mascara recursivamente os valores cujas chaves parecem segredo."""
+    """Recursively masks values whose keys look like secrets."""
     if isinstance(value, dict):
         return {
             k: (MASK if is_sensitive_name(k) and not isinstance(v, (dict, list)) else mask_json(v))
@@ -184,7 +184,7 @@ def _mask_url(url: str) -> str:
 
 
 def mask_entry(entry: dict) -> dict:
-    """Cópia da entrada com cookies, tokens e similares trocados por `***`."""
+    """Copy of the entry with cookies, tokens and the like replaced by `***`."""
     e = copy.deepcopy(entry)
     for side in ("request", "response"):
         part = e.get(side) or {}
@@ -219,7 +219,7 @@ def mask_entry(entry: dict) -> dict:
     return e
 
 
-# Valores curtos demais dariam falsos positivos ("1", "true", "en") ao varrer o HAR inteiro.
+# Values that are too short would cause false positives ("1", "true", "en") when scrubbing the whole HAR.
 MIN_SECRET_LEN = 8
 
 
@@ -236,10 +236,10 @@ def _json_secrets(value: Any, out: set[str]) -> None:
 
 
 def collect_secrets(entries: list[dict]) -> set[str]:
-    """Todo valor sensível visto em headers, cookies, query e campos JSON de qualquer entrada.
+    """Every sensitive value seen in headers, cookies, query and JSON fields of any entry.
 
-    Segunda camada da máscara: o mesmo valor costuma reaparecer onde o nome não denuncia
-    (ex.: o X-Device-Id dentro de uma URL de anúncio numa resposta).
+    Second masking layer: the same value often reappears where the name does not give it away
+    (e.g. the X-Device-Id inside an ad URL in a response).
     """
     found: set[str] = set()
     for e in entries:
@@ -254,8 +254,8 @@ def collect_secrets(entries: list[dict]) -> set[str]:
                     for piece in val.split(";"):
                         found.add(piece.partition("=")[2].strip())
                 elif name.lower() == "set-cookie":
-                    # Só o par nome=valor; Path/Domain/Expires são atributos, não segredo
-                    # (varrer ".twitch.tv" quebraria todas as URLs).
+                    # Only the name=value pair; Path/Domain/Expires are attributes, not secrets
+                    # (scrubbing ".twitch.tv" would break every URL).
                     for line in val.split("\n"):
                         found.add(line.split(";", 1)[0].partition("=")[2].strip())
                 elif " " in val:  # "Bearer xyz", "OAuth xyz"
@@ -274,10 +274,10 @@ _HOST_RE = re.compile(r"^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
 
 
 def _looks_secret(s: str) -> bool:
-    """Token/ID de verdade: comprido, com dígito, e não é domínio, URL nem caminho.
+    """A real token/ID: long, contains a digit, and is not a domain, URL or path.
 
-    Campos como `cookieDomain` ou `Authorization: OAuth undefined` dariam "segredos" como
-    `assets.twitch.tv` e `undefined`, que apagariam metade do HAR.
+    Fields like `cookieDomain` or `Authorization: OAuth undefined` would yield "secrets" such as
+    `assets.twitch.tv` and `undefined`, which would wipe out half the HAR.
     """
     if len(s) < MIN_SECRET_LEN or s == MASK:
         return False
@@ -300,11 +300,11 @@ _SECRET_RE_CACHE: dict = {}
 
 
 def scrub(entry: Any, secrets: set[str]) -> Any:
-    """Troca cada ocorrência de um segredo conhecido por *** em qualquer texto da entrada.
+    """Replaces every occurrence of a known secret with *** in any text of the entry.
 
-    Percorre a estrutura e troca dentro das strings já decodificadas. (A versão antiga trocava no
-    texto JSON serializado e quebrava o JSON quando o segredo vinha logo depois de uma barra
-    invertida, como em `\\u0026<segredo>` — visto numa gravação real do Twitch.)
+    Walks the structure and replaces inside the already-decoded strings. (The old version replaced in
+    the serialized JSON text and broke the JSON when the secret came right after a backslash,
+    as in `\\u0026<secret>` — seen in a real Twitch recording.)
     """
     if not secrets:
         return entry
@@ -322,16 +322,16 @@ def scrub(entry: Any, secrets: set[str]) -> Any:
 
 
 def load_masked(path: str | list[str]) -> list[dict]:
-    """Um ou vários HARs, mascarados. Os segredos são juntados de todos os arquivos antes da varredura,
-    então um token visto num HAR também é apagado onde reaparecer em outro."""
+    """One or more HARs, masked. Secrets are gathered from all files before scrubbing,
+    so a token seen in one HAR is also removed wherever it reappears in another."""
     return load_capture(path)[0]
 
 
-# ---------------------------------------------------------------- WebSocket (arquivo <har>.ws.json)
+# ---------------------------------------------------------------- WebSocket (<har>.ws.json file)
 
 
 def _nested_json(text: str) -> Any:
-    """JSON dentro de string JSON (ex.: PubSub manda `"message": "{\"x\": 1}"`)."""
+    """JSON inside a JSON string (e.g. PubSub sends `"message": "{\"x\": 1}"`)."""
     if isinstance(text, str) and text[:1] in "{[":
         try:
             return json.loads(text)
@@ -377,10 +377,10 @@ def load_sockets(har_path: str) -> list[dict]:
 
 
 def sockets_from_entries(entries: list[dict]) -> list[dict]:
-    """WebSocket no formato do Chrome (DevTools "Save all as HAR" e a extensão apirev recorder):
-    entrada com `_webSocketMessages: [{type: send|receive, time, opcode, data}]`.
+    """WebSocket in Chrome's format (DevTools "Save all as HAR" and the apirev recorder extension):
+    an entry with `_webSocketMessages: [{type: send|receive, time, opcode, data}]`.
 
-    Os frames saem da entrada (que fica sem eles) e viram conexões no mesmo formato do <har>.ws.json.
+    The frames are removed from the entry and become connections in the same format as <har>.ws.json.
     """
     out = []
     for e in entries:
@@ -425,7 +425,7 @@ def _scrub_text(text: str, secrets: set[str]) -> str:
     return text
 
 
-# Protocolos de texto (IRC, STOMP...): `PASS oauth:abc`, `AUTH x`, linhas `passcode:x`.
+# Text protocols (IRC, STOMP...): `PASS oauth:abc`, `AUTH x`, `passcode:x` lines.
 _TEXT_CRED_RES = [
     (re.compile(r"(?im)^((?:@\S+\s+)?(?::\S+\s+)?(?:PASS|AUTH|AUTHENTICATE|LOGIN)\s+)(\S.*?)(\r?)$"), r"\1***\3"),
     (re.compile(r"(?i)\b(oauth:)[A-Za-z0-9_\-]+"), r"\1***"),
@@ -455,9 +455,9 @@ def mask_socket(sock: dict, secrets: set[str]) -> dict:
 
 
 def restore_binary_bodies(entries: list[dict], har_path: str) -> list[dict]:
-    """Recoloca os bytes reais dos corpos binários (arquivo <har>.bodies.json, gravado na captura).
+    """Restores the real bytes of binary bodies (<har>.bodies.json file, written during capture).
 
-    Casa por método + URL, na ordem em que apareceram. O corpo volta em base64 com `_encoding`.
+    Matches by method + URL, in order of appearance. The body comes back as base64 with `_encoding`.
     """
     path = har_path + ".bodies.json"
     if not os.path.exists(path):
@@ -476,7 +476,7 @@ def restore_binary_bodies(entries: list[dict], har_path: str) -> list[dict]:
 
 
 def load_capture(path: str | list[str]) -> tuple[list[dict], list[dict]]:
-    """HARs + frames de WebSocket gravados ao lado, tudo mascarado com o mesmo conjunto de segredos."""
+    """HARs + the WebSocket frames recorded alongside, all masked with the same set of secrets."""
     paths = [path] if isinstance(path, str) else list(path)
     raw = [e for p in paths for e in restore_binary_bodies(load_entries(p), p)]
     sockets = [s for p in paths for s in load_sockets(p)] + sockets_from_entries(raw)

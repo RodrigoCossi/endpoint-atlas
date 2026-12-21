@@ -1,7 +1,7 @@
-"""Parser mínimo de documentos GraphQL (sem dependências).
+"""Minimal GraphQL document parser (no dependencies).
 
-Cobre o que aparece em tráfego real de cliente: operações (com variáveis e diretivas), fragmentos
-nomeados, fragmentos inline, aliases, argumentos e valores literais. Não valida nada.
+Covers what shows up in real client traffic: operations (with variables and directives), named
+fragments, inline fragments, aliases, arguments and literal values. Validates nothing.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def tokenize(src: str) -> list[tuple[str, str]]:
     while pos < len(src):
         m = _TOKEN_RE.match(src, pos)
         if not m:
-            raise GraphQLSyntaxError(f"caractere inesperado em {pos}: {src[pos:pos + 20]!r}")
+            raise GraphQLSyntaxError(f"unexpected character at {pos}: {src[pos:pos + 20]!r}")
         pos = m.end()
         kind = m.lastgroup
         if kind == "ws":
@@ -73,7 +73,7 @@ class InlineFragment:
 class Operation:
     kind: str  # query | mutation | subscription
     name: str | None
-    variables: dict[str, str]  # nome → tipo (ex.: "ID!")
+    variables: dict[str, str]  # name → type (e.g. "ID!")
     selections: list
 
 
@@ -109,14 +109,14 @@ class _Parser:
     def take(self, value: str | None = None, kind: str | None = None):
         tok = self.peek()
         if (value is not None and tok[1] != value) or (kind is not None and tok[0] != kind):
-            raise GraphQLSyntaxError(f"esperado {value or kind}, veio {tok[1]!r}")
+            raise GraphQLSyntaxError(f"expected {value or kind}, got {tok[1]!r}")
         self.i += 1
         return tok
 
     def at(self, value: str) -> bool:
         return self.peek()[1] == value and self.peek()[0] in ("punct", "spread", "name")
 
-    # -------------------------------------------------------------- documento
+    # -------------------------------------------------------------- document
 
     def document(self) -> Document:
         ops, frags = [], {}
@@ -129,7 +129,7 @@ class _Parser:
             elif self.peek()[1] in ("query", "mutation", "subscription"):
                 ops.append(self.operation())
             else:
-                raise GraphQLSyntaxError(f"definição inesperada: {self.peek()[1]!r}")
+                raise GraphQLSyntaxError(f"unexpected definition: {self.peek()[1]!r}")
         return Document(ops, frags)
 
     def operation(self) -> Operation:
@@ -249,7 +249,7 @@ class _Parser:
             return text.strip('"')
         if kind == "name":
             return {"true": True, "false": False, "null": None}.get(text, _Enum(text))
-        raise GraphQLSyntaxError(f"valor inesperado: {text!r}")
+        raise GraphQLSyntaxError(f"unexpected value: {text!r}")
 
 
 @dataclass

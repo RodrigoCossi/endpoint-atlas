@@ -14,7 +14,7 @@ from plugins.rest import (
 from tests.fixtures.builders import entry
 
 
-# ---------------------------------------------------------------- heurísticas de segmento
+# ---------------------------------------------------------------- segment heuristics
 
 @pytest.mark.parametrize("seg,kind", [
     ("123", "id"),
@@ -99,7 +99,7 @@ def test_describe_params_fixed_vs_varying():
     samples = [{"page": "1", "lang": "en"}, {"page": "2", "lang": "en"}, {"page": "3", "lang": "en", "q": "x"}]
     ps = {p["name"]: p for p in describe_params(samples, 3)}
     assert ps["lang"]["schema"]["enum"] == ["en"] and ps["lang"]["required"]
-    assert ps["page"]["schema"]["type"] == "integer" and "Varia" in ps["page"]["description"]
+    assert ps["page"]["schema"]["type"] == "integer" and "Varies" in ps["page"]["description"]
     assert ps["q"]["required"] is False
 
 
@@ -108,7 +108,7 @@ def test_describe_params_masked_values():
     assert ps[0]["example"] == "***" and "enum" not in ps[0]["schema"]
 
 
-# ---------------------------------------------------------------- plugin ponta a ponta
+# ---------------------------------------------------------------- plugin end to end
 
 def _entries():
     out = []
@@ -163,16 +163,16 @@ def test_llm_overrides_rename_params():
     p = RestPlugin()
     p.ingest(_entries())
     p.overrides = {("api.site.com", "GET", "/v1/articles/{articleId}"):
-                   {"summary": "Busca matéria", "description": "Provavelmente…",
+                   {"summary": "Fetch article", "description": "Probably…",
                     "param_renames": {"articleId": "articleNumber"}}}
     doc = p.openapi_by_host()["api.site.com"]
     op = doc["paths"]["/v1/articles/{articleNumber}"]["get"]
-    assert op["summary"] == "Busca matéria"
+    assert op["summary"] == "Fetch article"
     assert any(x["in"] == "path" and x["name"] == "articleNumber" for x in op["parameters"])
 
 
 def test_describe_params_single_sample_and_int_enum():
     (p,) = describe_params([{"page": "2"}], 1)
-    assert "uma só captura" in p["description"] and p["example"] == 2
+    assert "a single capture" in p["description"] and p["example"] == 2
     (q,) = describe_params([{"v": "5"}, {"v": "5"}], 2)
     assert q["schema"] == {"type": "integer", "enum": [5]}

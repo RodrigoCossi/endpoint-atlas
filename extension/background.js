@@ -1,9 +1,9 @@
-// Service worker: liga o depurador do Chrome na aba, junta os eventos de rede num HAR e
-// entrega para o popup (baixar) ou para o `apirev serve` local (analisar).
+// Service worker: attaches Chrome's debugger to the tab, assembles the network events into a HAR and
+// hands it to the popup (download) or to the local `apirev serve` (analyze).
 //
-// Com o depurador ligado o Chrome mostra a barra "apirev recorder começou a depurar este navegador".
-// Isso é esperado; fechar a barra encerra a gravação (onDetach). O depurador ligado também mantém
-// o service worker vivo (Chrome 118+), então a gravação em memória não se perde.
+// With the debugger attached Chrome shows the bar "apirev recorder started debugging this browser".
+// That is expected; closing the bar ends the recording (onDetach). The attached debugger also keeps
+// the service worker alive (Chrome 118+), so the in-memory recording is not lost.
 
 import { HarBuilder } from "./har.js";
 import { explore } from "./explore.js";
@@ -14,7 +14,7 @@ const VERSION = chrome.runtime.getManifest().version;
 let rec = null; // {site, startedAt, tabs:Set, builder, state: "recording"|"stopped", follow}
 
 function siteOf(url) {
-  try { return new URL(url).hostname; } catch { return "captura"; }
+  try { return new URL(url).hostname; } catch { return "capture"; }
 }
 
 async function badge() {
@@ -32,7 +32,7 @@ async function badge() {
 async function attach(tabId) {
   const target = { tabId };
   await chrome.debugger.attach(target, "1.3");
-  // Só o domínio Network: sem Runtime/Page, a página não tem como perceber a gravação pelo JS.
+  // Network domain only: without Runtime/Page, the page has no way to detect the recording from JS.
   await chrome.debugger.sendCommand(target, "Network.enable", {
     maxPostDataSize: 1024 * 1024,
     maxResourceBufferSize: 20 * 1024 * 1024,
@@ -44,31 +44,31 @@ async function attach(tabId) {
 export async function start(tabId, { follow = true, reload = false } = {}) {
   if (rec?.state === "recording") return status();
   const tab = await chrome.tabs.get(tabId);
-  if (!/^https?:/.test(tab.url || "")) throw new Error("Abra um site (http/https) nesta aba antes de gravar.");
+  if (!/^https?:/.test(tab.url || "")) throw new Error("Open a website (http/https) in this tab before recording.");
   rec = { site: siteOf(tab.url), startUrl: tab.url, startedAt: Date.now(), tabs: new Set(),
           builder: new HarBuilder(), state: "recording", follow, mainTab: tabId,
           explore: null, stopExplore: false };
   await attach(tabId);
-  if (reload) await chrome.tabs.reload(tabId); // pega também as chamadas do carregamento inicial
+  if (reload) await chrome.tabs.reload(tabId); // also captures the calls from the initial load
   await badge();
   return status();
 }
 
 export async function startExplore({ steps = 15, goal = "" } = {}) {
-  if (!rec || rec.state !== "recording") throw new Error("Comece a gravar antes de explorar.");
+  if (!rec || rec.state !== "recording") throw new Error("Start recording before exploring.");
   if (rec.explore?.running) return status();
-  if (!rec.tabs.has(rec.mainTab)) throw new Error("A aba gravada foi fechada.");
+  if (!rec.tabs.has(rec.mainTab)) throw new Error("The recorded tab was closed.");
   rec.stopExplore = false;
-  rec.explore = { running: true, step: 0, steps, endpoints: 0, desc: "começando…", reason: "", error: null };
+  rec.explore = { running: true, step: 0, steps, endpoints: 0, desc: "starting…", reason: "", error: null };
   const st = rec.explore;
   explore({ server: SERVER, tabId: rec.mainTab, builder: rec.builder, steps, goal, status: st,
             shouldStop: () => !rec || rec.stopExplore || rec.state !== "recording" })
     .catch((e) => {
       st.running = false;
       st.thinking = false;
-      // Parar a gravação no meio de uma ação desliga o depurador e a ação falha: não é erro.
+      // Stopping the recording mid-action detaches the debugger and the action fails: not an error.
       if (rec && !rec.stopExplore && rec.state === "recording") st.error = String(e.message || e);
-      else st.finished = st.finished || "parada pelo usuário";
+      else st.finished = st.finished || "stopped by user";
     });
   return status();
 }
@@ -100,7 +100,7 @@ export async function discard() {
 }
 
 export function harText() {
-  if (!rec) throw new Error("Nada gravado.");
+  if (!rec) throw new Error("Nothing recorded.");
   return JSON.stringify(rec.builder.toHar(VERSION));
 }
 
@@ -117,7 +117,7 @@ export async function sendToApirev({ llm = false } = {}) {
   const q = new URLSearchParams({ site: rec.startUrl, llm: llm ? "1" : "0" });
   const r = await fetch(`${SERVER}/analyze?${q}`, { method: "POST", body,
                                                      headers: { "content-type": "application/json" } });
-  if (!r.ok) throw new Error(`apirev serve respondeu ${r.status}: ${await r.text()}`);
+  if (!r.ok) throw new Error(`apirev serve responded ${r.status}: ${await r.text()}`);
   const { job } = await r.json();
   await chrome.tabs.create({ url: `${SERVER}/jobs/${job}` });
   return { job };
@@ -141,7 +141,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.debugger.onDetach.addListener(async (source, reason) => {
   if (!rec || !rec.tabs.has(source.tabId)) return;
   rec.tabs.delete(source.tabId);
-  // Usuário fechou a barra amarela do depurador, ou a aba: com nenhuma aba sobrando, para.
+  // User closed the yellow debugger bar, or the tab: with no tabs left, stop.
   if (rec.state === "recording" && rec.tabs.size === 0) {
     rec.state = "stopped";
     rec.stoppedAt = Date.now();
@@ -151,13 +151,13 @@ chrome.debugger.onDetach.addListener(async (source, reason) => {
 });
 
 chrome.tabs.onCreated.addListener(async (tab) => {
-  // Aba aberta pelo clique do próprio explorador (link com target=_blank): fecha, o Claude continua na
-  // aba principal. Só durante a ação dele — abas que o usuário abrir ficam em paz.
+  // Tab opened by the explorer's own click (link with target=_blank): close it, Claude stays on the
+  // main tab. Only during its action — tabs the user opens are left alone.
   if (rec?.explore?.acting && tab.openerTabId && rec.tabs.has(tab.openerTabId)) {
     try { await chrome.tabs.remove(tab.id); } catch {}
     return;
   }
-  // Links abertos em aba nova a partir de uma aba gravada também entram na gravação.
+  // Links opened in a new tab from a recorded tab are also recorded.
   if (rec?.state === "recording" && rec.follow && tab.openerTabId && rec.tabs.has(tab.openerTabId)) {
     try { await attach(tab.id); } catch {}
   }
@@ -176,8 +176,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }[msg.cmd];
   if (!run) return false;
   Promise.resolve().then(run).then((r) => reply({ ok: true, ...r }), (e) => reply({ ok: false, error: String(e.message || e) }));
-  return true; // resposta assíncrona
+  return true; // async response
 });
 
-// Ganchos para o teste automático (tests/test_extension.py chama pelo service worker).
+// Hooks for the automated test (tests/test_extension.py calls them through the service worker).
 globalThis.apirev = { start, stop, discard, harText, status, sendToApirev, serverUp, startExplore, stopExplore };

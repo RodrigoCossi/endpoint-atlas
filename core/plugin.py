@@ -1,7 +1,7 @@
-"""Interface de plugin e registro.
+"""Plugin interface and registry.
 
-Cada tipo de API (REST, GraphQL, depois gRPC-web, WebSocket...) é um plugin. O núcleo só conhece
-esta interface: novos plugins entram com `@register` e uma `priority`, sem mexer no núcleo.
+Each API type (REST, GraphQL, then gRPC-web, WebSocket...) is a plugin. The core only knows
+this interface: new plugins come in with `@register` and a `priority`, without touching the core.
 """
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from .har import is_json_entry
 
 class Plugin(ABC):
     name: str = "base"
-    # Menor número = consultado antes. Plugins específicos (GraphQL) antes dos genéricos (REST).
+    # Lower number = consulted first. Specific plugins (GraphQL) before generic ones (REST).
     priority: int = 100
-    # False = também recebe tráfego que não é JSON (ex.: protobuf do gRPC-web).
+    # False = also receives non-JSON traffic (e.g. gRPC-web protobuf).
     json_only: bool = True
 
     def __init__(self, **options):
@@ -23,18 +23,18 @@ class Plugin(ABC):
 
     @abstractmethod
     def detect(self, entry: dict) -> bool:
-        """True se a entrada pertence a este tipo de API."""
+        """True if the entry belongs to this API type."""
 
     @abstractmethod
     def ingest(self, entries: list[dict]) -> None:
-        """Recebe as entradas que este plugin reivindicou (já mascaradas)."""
+        """Receives the entries this plugin claimed (already masked)."""
 
     @abstractmethod
     def emit(self, out_dir: str) -> list[str]:
-        """Escreve os artefatos em out_dir e devolve os caminhos criados."""
+        """Writes the artifacts to out_dir and returns the created paths."""
 
     def summary(self) -> dict:
-        """Resumo estruturado (para o terminal e para o passo com LLM)."""
+        """Structured summary (for the terminal and for the LLM step)."""
         return {}
 
 
@@ -47,7 +47,7 @@ def register(cls: type[Plugin]) -> type[Plugin]:
 
 
 def registered() -> list[type[Plugin]]:
-    # Importa os plugins embutidos para que se registrem.
+    # Import the built-in plugins so they register themselves.
     from plugins import graphql, grpcweb, rest  # noqa: F401
 
     return sorted(_REGISTRY.values(), key=lambda c: c.priority)
@@ -58,7 +58,7 @@ def dispatch(
     plugins: list[Plugin],
     prefilter: Callable[[dict], bool] = is_json_entry,
 ) -> dict[str, list[dict]]:
-    """Cada entrada vai para o primeiro plugin (por prioridade) que a reivindicar."""
+    """Each entry goes to the first plugin (by priority) that claims it."""
     ordered = sorted(plugins, key=lambda p: p.priority)
     claimed: dict[str, list[dict]] = {p.name: [] for p in ordered}
     for e in entries:

@@ -1,10 +1,10 @@
-// "Explorar com o Claude": a extensão observa e age na aba do usuário; quem decide é o Claude, pelo
-// `apirev serve` (POST /explore/step), que aplica as regras de segurança do apirev
-// (capture/llm_explorer.ExploreState) antes de devolver a ação. Aqui só se executa o que voltou validado.
+// "Explore with Claude": the extension observes and acts on the user's tab; Claude decides, through
+// `apirev serve` (POST /explore/step), which applies apirev's safety rules
+// (capture/llm_explorer.ExploreState) before returning the action. Here we only execute what came back validated.
 //
-// Observação: o script de snapshot vem do servidor (fonte única, o mesmo do --explore) e roda num
-// "mundo isolado" (Page.createIsolatedWorld): o JavaScript da página não vê nem altera esse código.
-// Ação: eventos de mouse e teclado de verdade (Input.dispatch*), como uma pessoa.
+// Observation: the snapshot script comes from the server (single source, the same as --explore) and runs in an
+// "isolated world" (Page.createIsolatedWorld): the page's JavaScript can neither see nor alter that code.
+// Action: real mouse and keyboard events (Input.dispatch*), like a person.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jitter = (a, b) => sleep(a + Math.random() * (b - a));
@@ -20,13 +20,13 @@ async function evalIsolated(tabId, expression) {
   const r = await cdp(tabId, "Runtime.evaluate", { expression, contextId: executionContextId,
                                                    returnByValue: true, awaitPromise: true });
   if (r.exceptionDetails) {
-    throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || "erro no script");
+    throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || "script error");
   }
   return r.result.value;
 }
 
-// Centro do elemento, depois de rolar até ele. Se a página recriou o elemento, acha de novo pelo
-// mesmo tipo, texto e link (a Wikipédia troca o campo de busca ao clicar, por exemplo).
+// Element center, after scrolling to it. If the page recreated the element, find it again by the
+// same tag, text and link (Wikipedia swaps the search field on click, for example).
 const LOCATE_JS = `async ({ id, tag, text, href }) => {
   const label = e => (e.getAttribute('aria-label') || e.innerText || e.value || e.title ||
                       e.getAttribute('placeholder') || e.getAttribute('alt') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
@@ -43,7 +43,7 @@ const LOCATE_JS = `async ({ id, tag, text, href }) => {
 let mouse = { x: 40, y: 40 };
 
 async function moveTo(tabId, x, y) {
-  // Alguns passos intermediários: o cursor anda, não teletransporta.
+  // A few intermediate steps: the cursor moves, it does not teleport.
   const steps = 6;
   for (let i = 1; i <= steps; i++) {
     const px = mouse.x + ((x - mouse.x) * i) / steps;
@@ -85,7 +85,7 @@ function inSite(url, domain) {
 }
 
 async function waitQuiet(builder, { min = 1500, quiet = 1200, max = 8000 } = {}) {
-  // Espera a rede da página sossegar: a resposta de cada ação costuma chegar em ondas.
+  // Wait for the page's network to settle: each action's response tends to arrive in waves.
   const t0 = Date.now();
   await sleep(min);
   while (Date.now() - t0 < max && Date.now() - builder.lastActivity < quiet) await sleep(200);
@@ -109,7 +109,7 @@ async function execute(tabId, a, domain, builder) {
     return "back";
   }
   const pos = await evalIsolated(tabId, `(${LOCATE_JS})(${JSON.stringify({ id: t.id, tag: t.tag, text: t.text, href: t.href })})`);
-  if (!pos) return `${a.action} falhou (o elemento sumiu da página)`;
+  if (!pos) return `${a.action} failed (the element disappeared from the page)`;
   if (a.action === "hover") {
     await moveTo(tabId, pos.x, pos.y);
     await jitter(1500, 2500);
@@ -124,7 +124,7 @@ async function execute(tabId, a, domain, builder) {
     await key(tabId, { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2, commands: ["selectAll"] });
     await key(tabId, { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
     await typeText(tabId, text);
-    await sleep(800); // autocomplete costuma chamar a API enquanto digita
+    await sleep(800); // autocomplete usually calls the API while typing
     await key(tabId, { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
     await waitQuiet(builder);
     return `search '${text}'`;
@@ -136,7 +136,7 @@ async function execute(tabId, a, domain, builder) {
   if (!inSite(tab.url, domain)) {
     await chrome.tabs.goBack(tabId).catch(() => {});
     await waitQuiet(builder);
-    return `click '${label}' (saiu do site; voltou)`;
+    return `click '${label}' (left the site; went back)`;
   }
   let path = "";
   try { path = t.href ? new URL(t.href).pathname : ""; } catch {}
@@ -150,20 +150,20 @@ async function post(server, path, body) {
   return r.json();
 }
 
-// status: objeto mutável lido pelo popup. shouldStop(): true quando o usuário pede para parar.
+// status: mutable object read by the popup. shouldStop(): true when the user asks to stop.
 export async function explore({ server, tabId, builder, steps, goal, status, shouldStop }) {
   const tab = await chrome.tabs.get(tabId);
   const start = await post(server, "/explore/start", { url: tab.url, steps, goal });
   Object.assign(status, { running: true, step: 0, steps: start.steps, endpoints: 0, desc: "", reason: "",
                           error: null, finished: null });
-  builder.takeApi(); // o que veio antes da exploração não conta como novidade dela
+  builder.takeApi(); // what came before the exploration does not count as new for it
   let result = null;
   while (!shouldStop()) {
     let snapshot;
     try {
       snapshot = await evalIsolated(tabId, `(${start.snapshot_js})({max: 140})`);
     } catch (e) {
-      // página no meio de uma navegação: espera e tenta de novo
+      // page in the middle of a navigation: wait and retry
       await sleep(1500);
       snapshot = await evalIsolated(tabId, `(${start.snapshot_js})({max: 140})`);
     }
@@ -173,7 +173,7 @@ export async function explore({ server, tabId, builder, steps, goal, status, sho
     status.thinking = false;
     Object.assign(status, { step: a.step, endpoints: a.endpoints, reason: a.reason || "" });
     if (a.last) status.lastNew = a.last.new;
-    if (a.action === "done") { status.finished = a.reason || "fim"; break; }
+    if (a.action === "done") { status.finished = a.reason || "end"; break; }
     if (a.action === "skip") { status.desc = a.reason; result = null; continue; }
     if (shouldStop()) break;
     status.desc = `${a.action}${a.target?.text ? ` '${a.target.text.slice(0, 40)}'` : ""}…`;
@@ -182,7 +182,7 @@ export async function explore({ server, tabId, builder, steps, goal, status, sho
     try {
       desc = await execute(tabId, a, start.domain, builder);
     } catch (e) {
-      desc = `${a.action} falhou (${String(e.message || e).slice(0, 100)})`;
+      desc = `${a.action} failed (${String(e.message || e).slice(0, 100)})`;
     } finally {
       status.acting = false;
     }
@@ -190,6 +190,6 @@ export async function explore({ server, tabId, builder, steps, goal, status, sho
     result = { desc, reason: a.reason || "" };
   }
   status.running = false;
-  if (!status.finished) status.finished = shouldStop() ? "parada pelo usuário" : "fim";
+  if (!status.finished) status.finished = shouldStop() ? "stopped by user" : "end";
   return status;
 }

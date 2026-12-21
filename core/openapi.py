@@ -1,9 +1,9 @@
-"""Pós-processamento de documentos OpenAPI: tipos repetidos viram `components/schemas` + `$ref`.
+"""OpenAPI document post-processing: repeated types become `components/schemas` + `$ref`.
 
-Um objeto (≥ MIN_PROPS propriedades) que aparece igual em ≥ 2 lugares é extraído uma vez, com nome
-tirado do contexto (`author` → `Author`, `items[]` → `Item`, corpo de resposta → `<operationId>Response`).
-Processa de dentro para fora, então pais que só diferem por filhos já extraídos também se fundem.
-OpenAPI 3.0 ignora irmãos de `$ref`; um uso anulável vira `allOf: [$ref]` + `nullable: true`.
+An object (≥ MIN_PROPS properties) that appears identically in ≥ 2 places is extracted once, named
+after its context (`author` → `Author`, `items[]` → `Item`, response body → `<operationId>Response`).
+Works inside-out, so parents that differ only by already-extracted children are merged too.
+OpenAPI 3.0 ignores siblings of `$ref`; a nullable use becomes `allOf: [$ref]` + `nullable: true`.
 """
 from __future__ import annotations
 
@@ -48,11 +48,11 @@ def _is_candidate(s) -> bool:
 
 
 def extract_components(doc: dict) -> dict:
-    """Devolve uma cópia do documento com objetos repetidos em components/schemas."""
+    """Returns a copy of the document with repeated objects moved to components/schemas."""
     doc = copy.deepcopy(doc)
     components = doc.setdefault("components", {}).setdefault("schemas", {})
 
-    # Coleta todos os pontos onde há schema: (container, chave, nome de contexto).
+    # Collect every place that holds a schema: (container, key, context name).
     def sites():
         for path, ops in doc.get("paths", {}).items():
             for method, op in ops.items():
@@ -67,7 +67,7 @@ def extract_components(doc: dict) -> dict:
                     if "schema" in media:
                         yield media, "schema", f"{oid}Request"
 
-    # Passes repetidos de dentro para fora até não haver mais duplicatas.
+    # Repeated inside-out passes until no duplicates remain.
     for _ in range(8):
         counts: dict[str, int] = defaultdict(int)
         contexts: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
@@ -93,7 +93,7 @@ def extract_components(doc: dict) -> dict:
             own = {c for c, _ in ctxs}
             if len(own) == 1:
                 return _pascal(ctxs[0][0])
-            # Mesmo tipo sob nomes diferentes (desktop/mobile): usa o pai em comum (content_urls → ContentUrl).
+            # Same type under different names (desktop/mobile): use the common parent (content_urls → ContentUrl).
             parents = {p for _, p in ctxs if p}
             if len(parents) == 1:
                 return _pascal(_singular(parents.pop()))
