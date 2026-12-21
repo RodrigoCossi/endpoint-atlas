@@ -45,14 +45,8 @@ def cmd_capture(args) -> dict:
     return result
 
 
-def base_domain(url: str) -> str:
-    """Approximate "registrable" domain: the last two labels (anilist.co, nytimes.com).
-
-    Approximation: wrong for two-level suffixes such as .co.uk / .com.br (use --domain for those).
-    """
-    host = urlparse(url if "://" in url else "https://" + url).hostname or ""
-    parts = host.split(".")
-    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+# Registrable domain (multi-label public suffixes, IPs, localhost): one implementation, shared with the explorer.
+from capture.llm_explorer import base_domain  # noqa: E402,F401
 
 
 def in_domain(entry: dict, domain: str) -> bool:

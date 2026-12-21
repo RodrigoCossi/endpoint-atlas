@@ -157,9 +157,11 @@ BROWSER_HEADERS = {
 
 
 def _value_schema(values: list[str]) -> dict:
-    if all(INT_RE.match(v) for v in values if v) and any(values):
+    """Type of a query/form parameter from its non-blank values (blank-only → string)."""
+    values = [v for v in values if v]
+    if values and all(INT_RE.match(v) for v in values):
         return {"type": "integer"}
-    if all(v.lower() in ("true", "false") for v in values if v) and any(values):
+    if values and all(v.lower() in ("true", "false") for v in values):
         return {"type": "boolean"}
     return {"type": "string"}
 
@@ -168,6 +170,7 @@ def describe_params(samples: list[dict[str, str]], total: int) -> list[dict]:
     """Classifies each parameter as fixed (a single value) or variable.
 
     `samples`: one name→value dict per request. `total`: number of requests.
+    Blank values (`?page=`) do not count for the type or the example; they set `allowEmptyValue`.
     """
     names: dict[str, list[str]] = defaultdict(list)
     for s in samples:
@@ -177,31 +180,39 @@ def describe_params(samples: list[dict[str, str]], total: int) -> list[dict]:
     for name in sorted(names):
         values = names[name]
         distinct = sorted(set(values))
+        real = [v for v in distinct if v and v != MASK]   # neither blank nor masked
         secret = is_sensitive_name(name) or MASK in distinct
         fixed = len(distinct) == 1 and len(values) >= 2
         single = len(values) == 1
         p = {
             "name": name,
             "required": len(values) == total,
-            "schema": _value_schema([v for v in distinct if v != MASK]),
+            "schema": _value_schema(real),
         }
+        if "" in distinct:
+            p["allowEmptyValue"] = True
+        example = (real or distinct)[0][:80]
         if secret:
             p["description"] = "Sensitive value (masked in the capture)."
-            p["example"] = MASK
+            example = MASK
         elif single:
             p["description"] = "Seen in a single capture (cannot tell whether it is fixed)."
-            p["example"] = distinct[0][:80]
         elif fixed:
             p["description"] = f"Fixed across all {len(values)} captures."
             p["schema"]["enum"] = [distinct[0]]
-            p["example"] = distinct[0]
         else:
             p["description"] = f"Varies: {len(distinct)} distinct values in {len(values)} captures."
-            p["example"] = distinct[0][:80]
-        if p.get("example") not in (None, MASK) and p["schema"]["type"] == "integer":
-            p["example"] = int(p["example"])
+        if "" in distinct and not secret:
+            p["description"] += " Sometimes sent empty."
+        if example not in ("", MASK) and p["schema"]["type"] == "integer":
+            example = int(example)
             if "enum" in p["schema"]:
                 p["schema"]["enum"] = [int(v) for v in p["schema"]["enum"]]
+        elif example not in ("", MASK) and p["schema"]["type"] == "boolean":
+            example = example.lower() == "true"
+            if "enum" in p["schema"]:
+                p["schema"]["enum"] = [v.lower() == "true" for v in p["schema"]["enum"]]
+        p["example"] = example
         out.append(p)
     return out
 
@@ -415,8 +426,8 @@ class RestPlugin(Plugin):
             params.append({"in": "query", **p})
         hdr = [h for h in describe_params(ep.header_samples, ep.count)
                if h["name"] not in ("accept", "content-type")]
-        for p in hdr:
-            params.append({"in": "header", **p})
+        for p in hdr:  # allowEmptyValue is only defined for query parameters
+            params.append({"in": "header", **{k: v for k, v in p.items() if k != "allowEmptyValue"}})
 
         examples = sorted(ep.raw_paths)[:3]
         op: dict = {

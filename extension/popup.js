@@ -66,7 +66,8 @@ async function refresh() {
     let host = "—";
     try { host = new URL(activeTab.url).hostname || "—"; } catch {}
     $("tabSite").textContent = host;
-    $("startBtn").disabled = !/^https?:/.test(activeTab?.url || "");
+    $("startBtn").disabled = st.state === "starting" || !/^https?:/.test(activeTab?.url || "");
+    error("idleError", st.error || "");
   }
 }
 

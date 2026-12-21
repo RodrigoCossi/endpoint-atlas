@@ -17,12 +17,13 @@ closed; if the page leaves the domain, it goes back.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import random
 import re
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
-from core.har import _mask_url, account_re, account_values_from_response
+from core.har import MASK, _mask_url, account_re, account_values_from_response, is_sensitive_name
 from plugins.rest import template_path
 
 # Personal data that may be on any page: never sent to the model.
@@ -41,6 +42,7 @@ SEARCH_RE = re.compile(r"search|busca|pesquis|query|^q$|procur", re.I)
 API_TYPES = {"xhr", "fetch", "websocket", "eventsource"}
 MAX_ELEMENTS = 70
 STALE_LIMIT = 6   # consecutive steps without a new endpoint → stop
+KEEP_REPEATS = 3  # links to already-visited kinds of page still offered when there is nothing new
 
 SYSTEM = """You drive a real web browser to map a website's private API (the XHR/fetch/GraphQL/WebSocket
 calls its own JavaScript makes). Each turn you receive the current page (URL, title, a numbered list of
@@ -74,9 +76,52 @@ ACTION_SCHEMA = {
     "additionalProperties": False,
 }
 
+# What the snapshot and the pre-action identity check know about one element (single source for both).
+# The label of a text field is its aria-label/placeholder/<label>/name, NEVER its value (what was typed).
+# `type` is the effective DOM property: a <button> without a type inside a form is "submit".
+_ELEMENT_INFO_JS = r"""
+  const SEARCHY = /search|busca|pesquis|query|procur/i;
+  const attr = (e, k) => e.getAttribute(k) || '';
+  const isField = e => { const t = e.tagName.toLowerCase();
+    return (t === 'input' && !/^(submit|button|reset|image)$/i.test(e.type)) || t === 'textarea' ||
+           t === 'select' || e.isContentEditable; };
+  const label = e => {
+    let s;
+    if (isField(e)) {
+      const lab = e.labels && e.labels[0] ? e.labels[0].innerText : '';
+      s = attr(e, 'aria-label') || attr(e, 'placeholder') || lab || e.title || attr(e, 'name');
+    } else {
+      s = attr(e, 'aria-label') || e.innerText || (e.tagName === 'INPUT' ? e.value : '') || e.title ||
+          attr(e, 'placeholder') || attr(e, 'alt');
+    }
+    return (s || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  };
+  // getAttribute, not form.action/form.id: an <input name="action"> shadows those properties.
+  const isSearchForm = (f, e) => {
+    if (attr(f, 'role') === 'search' || f.closest('[role=search]') || e.closest('[role=search]')) return true;
+    if (attr(f, 'method').toLowerCase() === 'post') return false;
+    const sig = attr(f, 'action') + ' ' + attr(f, 'id') + ' ' + attr(f, 'name') + ' ' + attr(f, 'class');
+    if (/search|busca|pesquis|procur/i.test(sig)) return true;
+    const fields = [...f.elements].filter(c => /^(INPUT|TEXTAREA|SELECT)$/.test(c.tagName) &&
+                                               !/^(hidden|submit|button|reset|image)$/i.test(c.type));
+    if (fields.some(c => c.tagName === 'TEXTAREA' || /^(password|email|tel|file)$/i.test(c.type))) return false;
+    const text = fields.filter(c => c.tagName === 'INPUT' && !/^(checkbox|radio)$/i.test(c.type));
+    return text.length === 1 && (text[0].type === 'search' || attr(text[0], 'role') === 'searchbox' ||
+           SEARCHY.test(attr(text[0], 'name') + ' ' + attr(text[0], 'placeholder') + ' ' + attr(text[0], 'aria-label')));
+  };
+  const info = e => {
+    const tag = e.tagName.toLowerCase();
+    const f = e.form || e.closest('form');
+    return { tag, text: label(e), href: tag === 'a' ? e.href : '',
+             type: (tag === 'button' || tag === 'input') ? String(e.type || '').toLowerCase() : attr(e, 'type'),
+             inForm: !!f, formSearch: f ? isSearchForm(f, e) : null };
+  };
+"""
+
 # Lists the visible interactive elements, tags each with data-apirev-id and returns only short text.
 SNAPSHOT_JS = r"""
 ({max}) => {
+""" + _ELEMENT_INFO_JS + r"""
   document.querySelectorAll('[data-apirev-id]').forEach(e => e.removeAttribute('data-apirev-id'));
   const sel = 'a[href], button, [role=button], [role=tab], [role=menuitem], [role=link], [role=option],' +
               '[role=switch], summary, [aria-expanded], input[type=search], input[type=text], input:not([type])';
@@ -87,35 +132,85 @@ SNAPSHOT_JS = r"""
     return e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
                              : getComputedStyle(e).visibility !== 'hidden'; };
   const inView = e => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; };
-  const label = e => (e.getAttribute('aria-label') || e.innerText || e.value || e.title ||
-                      e.getAttribute('placeholder') || e.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
   const all = [...document.querySelectorAll(sel)].filter(vis);
   all.sort((a, b) => (inView(b) - inView(a)));
   const out = []; const seen = new Set();
   for (const e of all) {
     if (out.length >= max) break;
-    const tag = e.tagName.toLowerCase();
-    const text = label(e).slice(0, 80);
-    const href = tag === 'a' ? e.href : '';
-    const key = tag + '|' + text + '|' + href;
-    if (seen.has(key) || (!text && !href)) continue;
+    const i = info(e);
+    const key = i.tag + '|' + i.text + '|' + i.href;
+    if (seen.has(key) || (!i.text && !i.href)) continue;
     seen.add(key);
-    const form = e.closest('form');
-    out.push({ id: out.length, tag, role: e.getAttribute('role') || '', text, href,
-               type: e.getAttribute('type') || '', name: e.getAttribute('name') || e.id || '',
-               placeholder: e.getAttribute('placeholder') || '', inView: inView(e),
-               formSearch: form ? (form.getAttribute('role') === 'search' ||
-                                   /search|busca/i.test(form.action + ' ' + form.id + ' ' + form.className)) : null });
+    out.push({ id: out.length, ...i, role: attr(e, 'role'), name: attr(e, 'name') || e.id || '',
+               placeholder: attr(e, 'placeholder'), inView: inView(e) });
     e.setAttribute('data-apirev-id', String(out.length - 1));
   }
   return { url: location.href, title: document.title, elements: out };
 }
 """
 
+# Identity of the element tagged during observation, right before acting on it (null if gone).
+IDENTITY_JS = r"""
+(e) => {
+""" + _ELEMENT_INFO_JS + r"""
+  return info(e);
+}
+"""
+IDENTITY_KEYS = ("tag", "text", "href", "type", "inForm", "formSearch")
 
-def base_domain(host: str) -> str:
-    parts = (host or "").split(".")
-    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+# Multi-label public suffixes (a small, explicit subset of the Public Suffix List, no dependency), plus
+# shared-hosting suffixes where every subdomain is a different owner.
+MULTI_LABEL_SUFFIXES = frozenset("""
+co.uk org.uk ac.uk gov.uk me.uk ltd.uk plc.uk net.uk sch.uk nhs.uk police.uk
+com.br net.br org.br gov.br edu.br art.br blog.br eco.br emp.br ind.br inf.br jus.br leg.br mil.br
+com.au net.au org.au edu.au gov.au asn.au id.au
+co.jp ne.jp or.jp ac.jp go.jp ad.jp ed.jp gr.jp lg.jp
+co.nz net.nz org.nz govt.nz ac.nz geek.nz school.nz
+co.in net.in org.in gen.in firm.in ind.in ac.in gov.in edu.in res.in
+com.mx net.mx org.mx gob.mx edu.mx
+com.ar net.ar org.ar gob.ar edu.ar int.ar
+co.za net.za org.za gov.za ac.za web.za
+com.tr net.tr org.tr gov.tr edu.tr biz.tr info.tr gen.tr
+com.cn net.cn org.cn gov.cn edu.cn ac.cn
+com.hk net.hk org.hk gov.hk edu.hk idv.hk
+com.sg net.sg org.sg gov.sg edu.sg per.sg
+co.kr ne.kr or.kr re.kr go.kr ac.kr pe.kr
+com.tw net.tw org.tw gov.tw edu.tw idv.tw
+co.il org.il net.il ac.il gov.il
+com.pt com.es com.pl net.pl org.pl com.ru com.ua co.ua com.co com.pe com.ve com.uy com.py com.ec com.bo
+com.my net.my org.my com.ph com.vn com.pk com.eg com.sa com.ng co.ke co.id or.id ac.id go.id co.th in.th ac.th
+github.io gitlab.io herokuapp.com vercel.app netlify.app pages.dev workers.dev web.app firebaseapp.com
+appspot.com blogspot.com azurewebsites.net cloudfront.net amazonaws.com fly.dev onrender.com glitch.me
+""".split())
+
+
+def base_domain(host_or_url: str) -> str:
+    """Registrable domain: `www.example.co.uk` → `example.co.uk`, `en.wikipedia.org` → `wikipedia.org`.
+
+    Accepts a host or a URL. IP addresses and localhost map to themselves. Multi-label public suffixes
+    come from MULTI_LABEL_SUFFIXES (a subset of the Public Suffix List: for a suffix not listed there,
+    pass --domain explicitly).
+    """
+    s = (host_or_url or "").strip()
+    if "://" in s or "/" in s or s.count(":") == 1:
+        host = urlparse(s if "://" in s else "https://" + s).hostname or ""
+    else:
+        host = s
+    host = host.strip("[]").rstrip(".").lower()
+    if not host:
+        return ""
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if len(labels) <= 2 or host in MULTI_LABEL_SUFFIXES:
+        return host
+    for n in (3, 2):   # the longest listed suffix wins
+        if ".".join(labels[-n:]) in MULTI_LABEL_SUFFIXES:
+            return ".".join(labels[-n - 1:]) if len(labels) > n else host
+    return ".".join(labels[-2:])
 
 
 def in_site(url: str, domain: str) -> bool:
@@ -156,20 +251,60 @@ def endpoint_key(request) -> str | None:
                             request.headers.get("content-type") or "")
 
 
+def _in_nonsearch_form(el: dict) -> bool:
+    in_form = bool(el.get("inForm")) or el.get("formSearch") is not None
+    return in_form and el.get("formSearch") is not True
+
+
 def is_safe(el: dict) -> bool:
     hay = " ".join(str(el.get(k) or "") for k in ("text", "name", "placeholder", "href"))
     if DENY_RE.search(hay):
         return False
-    if el["tag"] == "button" and el.get("type") == "submit" and el.get("formSearch") is False:
-        return False
+    if _in_nonsearch_form(el):
+        tag, typ = el.get("tag"), (el.get("type") or "").lower()
+        if tag == "button" and typ in ("submit", ""):   # "" = no type attribute = submit (old snapshots)
+            return False
+        if tag == "input":   # typing + Enter, a submit input or a settings checkbox: all act on that form
+            return False
     return True
 
 
 def is_search_field(el: dict) -> bool:
-    if el["tag"] != "input":
+    """A text field Claude may type into: inside a search form, or standalone (no form) and clearly a search
+    box. A search-looking field inside any other form is refused (Enter would submit that form)."""
+    if el.get("tag") != "input" or (el.get("type") or "").lower() not in ("", "text", "search"):
         return False
-    hay = " ".join(str(el.get(k) or "") for k in ("type", "name", "placeholder", "text"))
-    return el.get("type") == "search" or bool(SEARCH_RE.search(hay))
+    if el.get("formSearch") is True:
+        return True
+    if _in_nonsearch_form(el):
+        return False
+    hay = " ".join(str(el.get(k) or "") for k in ("name", "placeholder", "text"))
+    role = (el.get("role") or "").lower()
+    return (el.get("type") or "").lower() == "search" or (role in ("searchbox", "combobox") and bool(SEARCH_RE.search(hay)))
+
+
+_QUERY_PAIR_RE = re.compile(r"(?P<k>[A-Za-z0-9_.\-\[\]]+)=(?P<v>[^&\s#'\"<>|)]+)")
+
+
+def mask_query_text(text: str) -> str:
+    """Masks `name=value` pairs with a sensitive name (token=, session=, api_key=...) anywhere in free text
+    (URLs inside history descriptions, endpoint keys, titles)."""
+    return _QUERY_PAIR_RE.sub(lambda m: f"{m['k']}={MASK}" if is_sensitive_name(m["k"]) else m[0], text)
+
+
+def page_template(url: str) -> str:
+    """`https://s.com/story/101?lang=en` → `s.com/story/{storyId}?lang`: pages of the same kind share it."""
+    u = urlparse(url)
+    t = (u.hostname or "") + template_path(u.path or "/")
+    if u.query:
+        t += "?" + "&".join(sorted({k for k, _ in parse_qsl(u.query, keep_blank_values=True)}))
+    if u.fragment.startswith(("/", "!/")):   # hash-routed single-page apps
+        t += "#" + template_path(u.fragment.lstrip("!"))
+    return t
+
+
+class ElementChanged(LookupError):
+    """The element on the page is no longer the one Claude chose (the page replaced or rewrote it)."""
 
 
 class ExploreState:
@@ -196,6 +331,8 @@ class ExploreState:
         self.offered: dict[int, dict] = {}
         self.account: set[str] = set()   # the logged-in user's name/login/e-mail, seen in responses
         self._account_rx = None
+        self.visited: set[str] = set()   # page_template of every page observed
+        self.finished: str | None = None
 
     # ------------------------------------------------------------ endpoints
 
@@ -224,6 +361,11 @@ class ExploreState:
             text = self._account_rx.sub("[you]", text)
         return PHONE_RE.sub("[phone]", EMAIL_RE.sub("[email]", text))
 
+    def sanitize(self, text: str) -> str:
+        """The single boundary before anything goes to the model: account data, e-mails, phones and
+        sensitive query values (in URLs, endpoint keys and history descriptions)."""
+        return mask_query_text(self.redact(text))
+
     def _collapse(self, key: str) -> str:
         """`GET …/page/summary/Iliad` and `…/summary/Sappho` are the same endpoint: from the second
         sibling that differs only in the last segment, it counts as `…/summary/{…}` (otherwise every hover
@@ -247,16 +389,32 @@ class ExploreState:
 
     # ------------------------------------------------------------ observation and decision
 
+    def _repeats_visited(self, href: str, current: str) -> bool:
+        """True when the link leads to a kind of page already seen (`/story/202` after `/story/101`).
+        Links within the current page (`#comments`) are not navigations and are kept."""
+        if href.split("#")[0] == current.split("#")[0] and "#" in href and not \
+                urlparse(href).fragment.startswith(("/", "!/")):
+            return False
+        return page_template(href) in self.visited
+
     def filter(self, snap: dict) -> dict:
-        elements = []
+        current = str(snap.get("url") or "")
+        if current and in_site(current, self.domain):
+            self.visited.add(page_template(current))
+        elements, repeats = [], []
         for el in snap["elements"]:
             if el.get("href") and (not in_site(el["href"], self.domain) or not self.robots_allowed(el["href"])):
                 continue
             if not is_safe(el):
                 continue
+            if el.get("href") and self._repeats_visited(el["href"], current):
+                repeats.append(el)
+                continue
             elements.append(el)
             if len(elements) >= MAX_ELEMENTS:
                 break
+        if not any(el.get("href") for el in elements):   # nothing new to visit: keep a few anyway
+            elements += repeats[:KEEP_REPEATS]
         self.offered = {el["id"]: el for el in elements}
         return {**snap, "elements": elements}
 
@@ -286,7 +444,7 @@ class ExploreState:
         lines.append(f"\nEndpoints seen so far ({len(self.endpoints)}):")
         lines += [f"- {e}" for e in self.endpoints[-60:]]
         lines.append(f"\nStep {len(self.history) + 1} of {self.max_steps}.")
-        return self.redact("\n".join(lines))
+        return self.sanitize("\n".join(lines))
 
     def _ask_claude(self, prompt: str) -> dict:
         from llm.client import ask_json
@@ -306,6 +464,8 @@ class ExploreState:
                     return f"search refused: '{el['text'][:40]}' is not a search field"
                 if not (action.get("text") or "").strip():
                     return "search refused: empty text"
+            if not is_safe(el):
+                return f"{kind} refused: '{el['text'][:40]}' is not a safe element"
             if kind == "click" and el["tag"] == "input" and el.get("type") not in ("checkbox", "radio", "button"):
                 return "click refused: it is a text field; use search"   # checkboxes open menus (Wikipedia)
         return None
@@ -369,14 +529,20 @@ class LLMExplorer:
         pause(0.8, 1.8)
 
     def _locate(self, el: dict):
-        """The element tagged during observation; if the page recreated it in the meantime, find it again
-        by the same tag, text and link."""
+        """The element tagged during observation, re-verified right before acting: same tag, text, link,
+        effective type and form. If the page recreated it in the meantime, find it again by the same identity.
+        Anything else aborts the action (ElementChanged)."""
         loc = self.page.locator(f'[data-apirev-id="{el["id"]}"]').first
         if loc.count():
+            now = loc.evaluate(IDENTITY_JS)
+            diff = [k for k in IDENTITY_KEYS if k in el and now.get(k) != el[k]]
+            if diff:
+                raise ElementChanged(f"the element changed since it was observed ({', '.join(diff)}); "
+                                     "action aborted")
             return loc
         fresh = self.page.evaluate(SNAPSHOT_JS, {"max": MAX_ELEMENTS * 3})["elements"]
         for f in fresh:
-            if (f["tag"], f["text"], f["href"]) == (el["tag"], el["text"], el["href"]):
+            if all(f.get(k) == el[k] for k in IDENTITY_KEYS if k in el) and is_safe(f):
                 return self.page.locator(f'[data-apirev-id="{f["id"]}"]').first
         raise LookupError("the element disappeared from the page")
 
@@ -445,7 +611,7 @@ class LLMExplorer:
                 self.log(f"  Claude did not respond ({exc}); stopping the exploration")
                 break
             step = len(st.history) + 1
-            if action["action"] == "done":
+            if action.get("action") == "done":
                 self.log(f"[{step}] done: {action.get('reason', '')}")
                 break
             before = len(st.endpoints)
@@ -455,7 +621,7 @@ class LLMExplorer:
                 if type(exc).__name__ == "Blocked":
                     raise
                 first = str(exc).strip().splitlines()[0][:120] if str(exc).strip() else ""
-                desc = f"{action['action']} failed ({type(exc).__name__}: {first})"
+                desc = f"{action.get('action')} failed ({type(exc).__name__}: {first})"
             new = len(st.endpoints) - before
             stop = st.record(desc, new, action.get("reason", ""))
             self.log(f"[{step}] {desc} → +{new} endpoints  · {action.get('reason', '')[:90]}")

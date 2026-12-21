@@ -58,7 +58,15 @@ def test_integrity_header_is_sensitive():
 
 
 def test_mask_json_keeps_structure_of_sensitive_containers():
-    assert mask_json({"auth": {"user": "a"}, "token": "x"}) == {"auth": {"user": "a"}, "token": MASK}
+    # everything under a sensitive key is masked (review R01)...
+    assert mask_json({"auth": {"user": "a"}, "token": "x"}) == {"auth": {"user": MASK}, "token": MASK}
+    # ...so look-alike names must not count: "author", "sessions", "tokenizer"
+    from core.har import is_sensitive_name
+    for name in ("author", "authorName", "sessions", "sessionCount", "tokenizer"):
+        assert not is_sensitive_name(name), name
+    for name in ("auth", "oauth_token", "Authorization", "session", "sessionId", "X-Session-Id", "sessionToken",
+                 "client_session", "csrfToken", "access_token"):
+        assert is_sensitive_name(name), name
 
 
 def test_mask_post_body(tmp_path):
