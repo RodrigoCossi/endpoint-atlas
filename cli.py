@@ -3,6 +3,7 @@
     endpoint-atlas capture <url> [--profile script.yaml] [--out site.har] [--headed] [--var k=v]
     endpoint-atlas analyze <har> [--out out/] [--no-introspect] [--llm]
     endpoint-atlas run <url>     (capture + analyze)
+    endpoint-atlas ask <url|har> "question"     (answers it with the site's own API)
     endpoint-atlas login <url> [--state name]   (log in by hand once; capture/run --state reuse it)
     endpoint-atlas serve [--port 8765]          (receives recordings from the Endpoint Atlas recorder extension)
 """
@@ -153,6 +154,30 @@ def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bo
     return {"written": written, "summaries": summaries}
 
 
+def cmd_ask(args) -> dict:
+    from capture.playwright_explorer import Robots
+    from llm.ask import AskSession, format_result, save_result
+
+    domain = args.domain
+    if os.path.isfile(args.target):
+        har = args.target
+    else:
+        if "://" not in args.target:
+            raise SystemExit(f"'{args.target}' is neither a URL (https://…) nor an existing HAR file")
+        args.url, args.goal, har = args.target, f"find the data that answers: {args.question}", args.har
+        args.profile = args.var = None
+        cmd_capture(args)
+        domain = domain or base_domain(args.target)
+    robots = Robots("", ignore=args.ignore_robots)   # each API host's robots.txt is read when first used
+    session = AskSession(har, domain=domain, robots_allowed=robots.allowed, max_calls=args.max_calls,
+                         backend=args.llm_backend)
+    print(f"\n{len(session.tools)} readable endpoints. Asking Claude…")
+    result = session.run(args.question)
+    print(format_result(result))
+    print(f"\nSaved to {os.path.relpath(save_result(result, args.out))}")
+    return result
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="endpoint-atlas", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -189,6 +214,19 @@ def main(argv=None):
     p = sub.add_parser("analyze", help="read one or more HARs and generate OpenAPI/SDL")
     p.add_argument("har", nargs="+", help="one or more HAR files (sessions are merged)")
     analyze_args(p)
+    p = sub.add_parser("ask", help="answer a question with the site's own API (read-only)")
+    p.add_argument("target", help="the site's URL, or a HAR already captured")
+    p.add_argument("question", help="what you want to know, in plain words")
+    p.add_argument("--explore", type=int, default=12, metavar="N",
+                   help="actions Claude may take to find the right endpoints (default 12; URL only)")
+    p.add_argument("--max-calls", type=int, default=60, help="API calls it may make (default 60)")
+    p.add_argument("--har", default="ask.har", help="where to save the capture (default ask.har; URL only)")
+    p.add_argument("--out", default="out", help="output folder (answer.json)")
+    p.add_argument("--domain", help="only use this domain's endpoints (default for a URL: the site's domain)")
+    p.add_argument("--headed", action="store_true", help="show the browser window")
+    p.add_argument("--state", help="session saved by 'endpoint-atlas login' (name or .json path)")
+    p.add_argument("--ignore-robots", action="store_true", help="ignore the site's robots.txt (default: obey it)")
+    p.add_argument("--llm-backend", choices=["auto", "api", "claude-code"], default="auto")
     p = sub.add_parser("login", help="open the browser so you can log in to the site; saves the session")
     p.add_argument("url")
     p.add_argument("--state", help="session name (default: the site's domain)")
@@ -203,6 +241,8 @@ def main(argv=None):
     if args.cmd == "serve":
         from serve import serve
         serve(args.port)
+    elif args.cmd == "ask":
+        cmd_ask(args)
     elif args.cmd == "login":
         from capture.session import login
         login(args.url, args.state or base_domain(args.url), timeout_min=args.timeout)

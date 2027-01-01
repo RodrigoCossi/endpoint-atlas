@@ -62,7 +62,7 @@ class Robots:
         self.ignore = ignore
         self.parsers: dict[str, urllib.robotparser.RobotFileParser | None] = {}
         self.log = log
-        if not ignore:
+        if start and not ignore:
             self._load(start)
 
     def _load(self, url: str):

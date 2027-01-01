@@ -77,3 +77,6 @@ GitHub: Endpoint Atlas (repository remote), **private — never make it public**
   runs (timing). 184 tests.
 
 - Branding: use Endpoint Atlas in display text, `endpoint-atlas` for the CLI and technical slugs, and `endpointAtlas` for the extension's JavaScript hooks. Older saved session and OAuth files are read as a compatibility fallback; new files use the new directory. Historical review links and screenshots are retained as evidence.
+- `ask` (2027-01-01, branch `feature/ask`): `llm/ask.py`, CLI `ask <url|har> "question"`. Claude picks captured endpoints +
+  parameters (`build` validates, `http_send` sends, responses masked before the prompt). Reads only. Tests: `tests/test_ask.py`
+  with a scripted `decide`; not yet run against the real model or a public site.

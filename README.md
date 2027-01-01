@@ -103,6 +103,26 @@ tabs are closed. Uses the same backend as `--llm` (API or Claude Code subscripti
 Measured on 2026-12-21: Twitch, 15 actions → 145 GraphQL operations and 177 types in the schema (the
 manual script gave 18 operations and 45 types); Wikipedia → the same 3 endpoints as the script (its API is small).
 
+## Ask a question (`ask`)
+```bash
+bin/endpoint-atlas ask https://shop.example "what does the cheapest ticket cost in each city?"
+bin/endpoint-atlas ask capture.har "which events are under 30 euros?"     # reuse a capture, no browser
+```
+Endpoint Atlas explores the site to find the right endpoints, then Claude picks which of them to call, with
+which parameters, until it can answer. You get a short answer, a table, the calls it rests on, and `out/answer.json`.
+Numbers that do not appear in any response are flagged.
+
+The rules live in the code:
+- Claude picks a captured endpoint and fills in its parameters. It never writes a URL, a header or a GraphQL query.
+- Reads only: REST `GET` and GraphQL operations known to be a `query`. Hash-only GraphQL operations are left out,
+  since a hash does not say whether it changes anything, and so are paths that look like actions (`/cart/add`).
+- Your tokens and cookies are added to the call by the code; Claude sees `***`.
+- robots.txt is respected, redirects are not followed, calls are spaced out and capped (`--max-calls`, default 60),
+  and it stops after 3 refusals in a row (401, 403, 429).
+
+Limits: it can only answer from endpoints the capture saw. If something is missing it says so; capture that part of
+the site (`--explore`, or the extension) and ask again. REST `POST` searches are not supported yet.
+
 ## Browser extension (you browse, it records)
 `extension/` is a Chromium/Chrome extension (Manifest V3). It records the tab's traffic while
 **you** browse, with no automated browser, so it doesn't run into anti-bot checks and works while logged in.
