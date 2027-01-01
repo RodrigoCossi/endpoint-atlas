@@ -46,6 +46,7 @@ from plugins.rest import RestPlugin
 MAX_ENDPOINTS = 60
 MAX_OUTLINE = 40            # response fields listed per endpoint
 MAX_RESULT_CHARS = 12_000   # of one response shown to the model
+MAX_CUT_FIELDS = 400        # field names listed when a response is cut, so `keep` can reach what was left out
 MAX_PROMPT_RESULTS = 120_000
 MAX_BODY = 8_000_000
 MAX_CALLS_PER_ROUND = 30
@@ -132,20 +133,68 @@ def outline(value, limit: int = MAX_OUTLINE) -> list[str]:
 
 
 def keep_fields(value, paths: list[str]):
-    """Only the given paths (`items[].price`) of a JSON value. Lists keep their order and length."""
-    split = [[p for p in re.split(r"\.|(?=\[\])", path.strip()) if p] for path in paths if path.strip()]
+    """Only the given paths (`items[].price`) of a JSON value. Lists keep their order and length.
 
+    Paths are matched against the real keys, not split on dots: a key may contain dots (`routes/_layout.x`)."""
     def pick(v, want):
-        if any(not w for w in want):
+        if "" in want:
             return v
         if isinstance(v, list):
-            inner = [w[1:] if w[0] == "[]" else w for w in want]
+            inner = [w[2:].removeprefix(".") if w.startswith("[]") else w for w in want]
             return [pick(x, inner) for x in v]
         if isinstance(v, dict):
-            return {k: pick(x, [w[1:] for w in want if w[0] == k])
-                    for k, x in v.items() if any(w[0] == k for w in want)}
+            out = {}
+            for k, x in v.items():
+                rest = [w[len(k):] for w in want if w == k or w.startswith((k + ".", k + "[]"))]
+                if rest:
+                    out[k] = pick(x, [r.removeprefix(".") for r in rest])
+            return out
         return None
-    return pick(value, split) if split else value
+    want = [p.strip() for p in paths if p.strip()]
+    return pick(value, want) if want else value
+
+
+_FLAT_CONST = {-1: None, -2: None, -3: None, -4: 0, -5: None, -6: None, -7: None}   # null, undefined, NaN…
+
+
+def unflatten(value):
+    """React Router / Remix send `.data` responses as one flat list where every key and value is an index:
+    `[{"_1": 2}, "stars", 21451]` → `{"stars": 21451}`. Anything else comes back untouched.
+
+    Without this neither `keep` nor masking by field name can work, as names and values are far apart.
+    """
+    def is_node(v):
+        return isinstance(v, dict) and v and all(re.fullmatch(r"_\d+", k) and isinstance(i, int) for k, i in v.items())
+    if not (isinstance(value, list) and len(value) > 1 and is_node(value[0])):
+        return value
+    done: dict[int, object] = {}
+
+    def get(i, depth=0):
+        if i < 0:
+            return _FLAT_CONST.get(i)
+        if i in done:
+            return done[i]
+        if depth > 200:
+            raise ValueError("too deep")
+        v = value[i]
+        if isinstance(v, dict):
+            out = done[i] = {}
+            for k, x in v.items():
+                out[str(value[int(k[1:])])] = get(x, depth + 1)
+        elif isinstance(v, list) and v and isinstance(v[0], str):   # ["D", 1767225600000]: a typed value
+            out = done[i] = v[1] if len(v) == 2 and v[0] in ("D", "U", "B", "Y") else None
+        elif isinstance(v, list):
+            out = done[i] = []
+            out.extend(get(x, depth + 1) for x in v)
+        else:
+            out = done[i] = v
+        return out
+    try:
+        out = get(0)
+        json.dumps(out)   # refuses circular references
+        return out
+    except (IndexError, KeyError, TypeError, ValueError, RecursionError):
+        return value
 
 
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
@@ -235,7 +284,7 @@ def _rest_tools(pairs, rest: RestPlugin) -> list[Tool]:
         t = tools.get(key)
         if t is None:
             t = tools[key] = Tool("", f"GET {ep.host}{ep.template}", raw["request"]["url"], _headers(raw), {},
-                                  outline(response_json(masked)))
+                                  outline(mask_json(unflatten(response_json(masked)))))
         raw_segs, shown_segs = (u.path or "/").split("/"), (mu.path or "/").split("/")
         for i, seg in enumerate(ep.template.split("/")):
             if seg.startswith("{"):
@@ -404,7 +453,11 @@ class AskSession:
                 raise Blocked(f"the site refused {self.refusals} calls in a row ({res['error']})")
         if "data" not in res:
             return dict(res)
-        return {"id": res["id"], "call": shown, "data": keep_fields(res["data"], call.get("keep") or [])}
+        data = keep_fields(res["data"], call.get("keep") or [])
+        if not outline(data, 1) and outline(res["data"], 1):   # a wrong path must not look like an empty response
+            fields = "; ".join(f.split(": ", 1)[0][:120] for f in outline(res["data"], MAX_CUT_FIELDS))
+            return {"id": res["id"], "call": shown, "error": f"`keep` matched nothing. Fields: {fields}"}
+        return {"id": res["id"], "call": shown, "data": data}
 
     def _fetch(self, t: Tool, url: str, body: bytes | None) -> dict:
         try:
@@ -415,7 +468,7 @@ class AskSession:
         if not 200 <= status < 300:
             return {"error": f"HTTP {status}"}
         try:
-            data = json.loads(text)
+            data = unflatten(json.loads(text))
         except ValueError:
             return {"error": "the response is not JSON"}
         return {"data": self._clean(mask_json(data))}
@@ -438,7 +491,7 @@ class AskSession:
             body = json.dumps(r["data"], ensure_ascii=False, separators=(",", ":"))
             if len(body) > MAX_RESULT_CHARS:
                 body = (body[:MAX_RESULT_CHARS] + f"… [cut: {len(body)} characters. Repeat the call with `keep`. "
-                        "Fields: " + "; ".join(outline(r["data"], 80)) + "]")
+                        "Fields: " + "; ".join(f.split(": ", 1)[0][:120] for f in outline(r["data"], MAX_CUT_FIELDS)) + "]")
             texts.append(f"{head}\n  {body}")
         used, shown = 0, []
         for text in reversed(texts):   # the newest results matter most

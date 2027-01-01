@@ -197,3 +197,39 @@ def test_cli_end_to_end_over_http(tmp_path, monkeypatch, capsys):
 def test_cli_rejects_a_target_that_is_neither_url_nor_har():
     with pytest.raises(SystemExit, match="neither a URL"):
         cli.main(["ask", "nope", "q"])
+
+
+# A React Router `.data` response: [{"_1": 2}, key, value…], every number an index.
+FLAT = [{"_1": 2}, "image", {"_3": 4, "_5": 6, "_7": 8, "_9": -5, "_10": 11}, "name", "nginx", "star_count", 21451,
+        "tags", [4, 12], "logo", "access_token", "tok_in_flat_list_123", "web"]
+
+
+def test_flat_list_responses_are_rebuilt_and_masked(tmp_path):
+    assert ask.unflatten(FLAT) == {"image": {"name": "nginx", "star_count": 21451, "tags": ["nginx", "web"],
+                                             "logo": None, "access_token": "tok_in_flat_list_123"}}
+    for same in ([{"a": 1}, 2], [{"_1": 99}, "x"], [{"_1": 0}, "loop"], [], {"_1": 2}, [1, 2]):
+        assert ask.unflatten(same) == same
+    s = session(tmp_path, [entry("https://x.com/nginx.data", resp_body=FLAT)], send=lambda *a: (200, json.dumps(FLAT)))
+    res = s.call(call("e1", keep=["image.star_count"]))
+    assert res["data"] == {"image": {"star_count": 21451}}
+    s.turns.append(s.call(call("e1")))
+    assert "image.star_count: 21451" in s.prompt("q", False) and "tok_in_flat" not in s.prompt("q", False)
+
+
+def test_a_cut_response_still_names_the_fields_past_the_cut(tmp_path):
+    big = {**{f"filler{i}": "x" * 200 for i in range(150)}, "stats": {"stars": 7}}
+    s = session(tmp_path, stores(), send=lambda *a: (200, json.dumps(big)))
+    s.turns.append(s.call(call("e1")))
+    prompt = s.prompt("q", False)
+    assert "[cut:" in prompt and "stats.stars" in prompt
+    assert s.call(call("e1", keep=["stats.stars"]))["data"] == {"stats": {"stars": 7}}
+
+
+def test_keep_handles_keys_with_dots_and_reports_a_wrong_path(tmp_path):
+    data = {"routes/_layout": {"data": {}}, "routes/_layout.[_].$id": {"data": {"repo": {"stars": 7, "tags": [{"n": 1, "z": 2}]}}}}
+    base = "routes/_layout.[_].$id.data.repo"
+    assert keep_fields(data, [f"{base}.stars", f"{base}.tags[].n"])["routes/_layout.[_].$id"] == {
+        "data": {"repo": {"stars": 7, "tags": [{"n": 1}]}}}
+    s = session(tmp_path, stores(), send=lambda *a: (200, json.dumps(data)))
+    res = s.call(call("e1", keep=["repo.stars"]))
+    assert "matched nothing" in res["error"] and f"{base}.stars" in res["error"]

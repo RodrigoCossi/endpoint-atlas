@@ -79,4 +79,7 @@ GitHub: Endpoint Atlas (repository remote), **private — never make it public**
 - Branding: use Endpoint Atlas in display text, `endpoint-atlas` for the CLI and technical slugs, and `endpointAtlas` for the extension's JavaScript hooks. Older saved session and OAuth files are read as a compatibility fallback; new files use the new directory. Historical review links and screenshots are retained as evidence.
 - `ask` (2027-01-01, branch `feature/ask`): `llm/ask.py`, CLI `ask <url|har> "question"`. Claude picks captured endpoints +
   parameters (`build` validates, `http_send` sends, responses masked before the prompt). Reads only. Tests: `tests/test_ask.py`
-  with a scripted `decide`; not yet run against the real model or a public site.
+  with a scripted `decide`. Run for real on 2027-01-01 with Claude: crates.io (all figures matched its API) and Docker
+  Hub (pulls and stars of 3 images matched). Docker Hub taught two things: React Router `.data` responses are one flat
+  indexed list (`unflatten` rebuilds them before masking and `keep`), and field names may contain dots (`keep_fields`
+  matches real keys). A `keep` that matches nothing is reported, never returned as an empty response.
