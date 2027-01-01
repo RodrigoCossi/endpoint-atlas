@@ -1,7 +1,7 @@
 # Endpoint Atlas — AI-Powered API Reverse Engineering and Security Reconnaissance Toolkit
 
 Study project (created 2026-12-20 from a spec pasted by the user, in Portuguese).
-GitHub: Endpoint Atlas (repository remote), **private — never make it public**. Commits with the identity from
+GitHub: Endpoint Atlas (repository remote), **public** (the user confirmed on 2027-01-01: keep it public, so nothing private goes in this file). Commits with the identity from
 `facts/user-git-identity.md`.
 
 - Project venv: `.venv` (Python 3.14). Playwright Chromium in `~/.cache/ms-playwright/chromium-1260`.
