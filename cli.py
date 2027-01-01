@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from urllib.parse import urlparse
 
@@ -55,9 +56,35 @@ def in_domain(entry: dict, domain: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
+KEEP_MARKER = "KEEP-CREDENTIALS.txt"
+KEEP_WARNING = ("Kept credentials: this folder contains cookies, tokens and keys as the site received them. "
+                "Do not share it, and do not put it in a git repository.")
+
+
+def guard_keep_credentials(out_dir: str) -> None:
+    """Refuses a folder inside a git repository: a public repo would publish the credentials."""
+    probe = os.path.abspath(out_dir)
+    while not os.path.isdir(probe):
+        probe = os.path.dirname(probe)
+    r = subprocess.run(["git", "-C", probe, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if r.returncode == 0:
+        raise SystemExit(f"--keep-credentials: {out_dir} is inside the git repository {r.stdout.strip()}. "
+                         "Choose a folder outside any repository.")
+
+
+def mark_keep_credentials(out_dir: str) -> None:
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, KEEP_MARKER), "w", encoding="utf-8") as f:
+        f.write(KEEP_WARNING + "\n")
+
+
 def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bool = False, log=print,
-            domain: str | None = None, llm_backend: str = "auto") -> dict:
-    entries, sockets = load_capture(har)
+            domain: str | None = None, llm_backend: str = "auto", keep_credentials: bool = False) -> dict:
+    if keep_credentials:
+        guard_keep_credentials(out_dir)
+        mark_keep_credentials(out_dir)
+        log(f"⚠ {KEEP_WARNING}")
+    entries, sockets = load_capture(har, keep_credentials=keep_credentials)
     if domain:
         total = len(entries)
         entries = [e for e in entries if in_domain(e, domain)]
@@ -207,6 +234,9 @@ def main(argv=None):
         p.add_argument("--domain", help="only analyze this domain and its subdomains (e.g. anilist.co). "
                        "For run, defaults to the site's domain")
         p.add_argument("--all-hosts", action="store_true", help="don't filter by domain")
+        p.add_argument("--keep-credentials", action="store_true",
+                       help="keep cookies, tokens and keys in the outputs (for your own use, e.g. a pentest). "
+                       "Off by default. The folder is marked and must be outside any git repository")
 
     p = sub.add_parser("capture", help="browse and record a HAR")
     capture_args(p)
@@ -250,7 +280,8 @@ def main(argv=None):
         cmd_capture(args)
     elif args.cmd == "analyze":
         analyze(args.har, args.out, not args.no_introspect, args.llm,
-                domain=None if args.all_hosts else args.domain, llm_backend=args.llm_backend)
+                domain=None if args.all_hosts else args.domain, llm_backend=args.llm_backend,
+                keep_credentials=args.keep_credentials)
     else:
         result = cmd_capture(args)
         if result["blocked"]:
@@ -259,7 +290,7 @@ def main(argv=None):
         start = args.url or load_profile(args.profile).get("start", "")
         domain = None if args.all_hosts else (args.domain or base_domain(start))
         analyze(args.har, args.out, not args.no_introspect, args.llm, domain=domain,
-                llm_backend=args.llm_backend)
+                llm_backend=args.llm_backend, keep_credentials=args.keep_credentials)
 
 
 if __name__ == "__main__":

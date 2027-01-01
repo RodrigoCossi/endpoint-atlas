@@ -643,12 +643,19 @@ def restore_binary_bodies(entries: list[dict], har_path: str) -> list[dict]:
     return entries
 
 
-def load_capture(path: str | list[str]) -> tuple[list[dict], list[dict]]:
-    """HARs + the WebSocket frames recorded alongside, all masked with the same set of secrets."""
+def load_capture(path: str | list[str], keep_credentials: bool = False) -> tuple[list[dict], list[dict]]:
+    """HARs + the WebSocket frames recorded alongside, all masked with the same set of secrets.
+
+    keep_credentials=True skips the secret masking (cookies, tokens, keys stay as recorded) for a capture that
+    is kept for the user's own use, e.g. a pentest or checking prices while logged in. Account values
+    (names, emails, ids in responses) are still masked. Only call it for outputs that never leave the user's machine.
+    """
     paths = [path] if isinstance(path, str) else list(path)
     raw = [e for p in paths for e in restore_binary_bodies(load_entries(p), p)]
     sockets = [s for p in paths for s in load_sockets(p)] + sockets_from_entries(raw)
-    secrets = collect_secrets(raw) | ws_secrets(sockets)
     acct = account_re(collect_account_values(raw))
+    if keep_credentials:
+        return ([scrub_values(e, acct) for e in raw], [scrub_values(s, acct) for s in sockets])
+    secrets = collect_secrets(raw) | ws_secrets(sockets)
     return ([scrub_values(scrub(mask_entry(e), secrets), acct) for e in raw],
             [scrub_values(mask_socket(s, secrets), acct) for s in sockets])
