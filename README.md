@@ -5,6 +5,9 @@
 **Turn any website into documented APIs: browse it, and Endpoint Atlas writes the spec.**
 
 <p align="center"><img src="docs/images/demo.gif" alt="Endpoint Atlas maps a demo site: it browses, records the traffic, and writes a GraphQL schema and an OpenAPI spec" width="100%"></p>
+<!-- Alternative demo, recorded on Twitch. To use it, delete the demo.gif line above and uncomment this one.
+<p align="center"><img src="docs/images/demo-twitch.gif" alt="Endpoint Atlas maps Twitch: Claude browses, the traffic is recorded, and a GraphQL schema is rebuilt with introspection refused" width="100%"></p>
+-->
 
 <p align="center"><img src="docs/images/architecture.svg" alt="Endpoint Atlas architecture: capture → HAR → masking → plugins → OpenAPI, GraphQL SDL, AsyncAPI, .proto, HTML report" width="100%"></p>
 
