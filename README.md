@@ -4,6 +4,8 @@
 
 **Turn any website into documented APIs: browse it, and Endpoint Atlas writes the spec.**
 
+<p align="center"><img src="docs/images/demo.gif" alt="Endpoint Atlas maps a demo site: it browses, records the traffic, and writes a GraphQL schema and an OpenAPI spec" width="100%"></p>
+
 <p align="center"><img src="docs/images/architecture.svg" alt="Endpoint Atlas architecture: capture → HAR → masking → plugins → OpenAPI, GraphQL SDL, AsyncAPI, .proto, HTML report" width="100%"></p>
 
 ## Why it exists
