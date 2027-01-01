@@ -77,3 +77,6 @@ GitHub: Endpoint Atlas (repository remote), **public** (the user confirmed on 20
   runs (timing). 184 tests.
 
 - Branding: use Endpoint Atlas in display text, `endpoint-atlas` for the CLI and technical slugs, and `endpointAtlas` for the extension's JavaScript hooks. Older saved session and OAuth files are read as a compatibility fallback; new files use the new directory. Historical review links and screenshots are retained as evidence.
+- Masking speed (2027-01-01): `load_capture` empties image/video/audio/font/wasm bodies (kept if they are really JSON) and
+  searches secrets with one prefix-tree regex (`_trie_pattern`) instead of a flat alternation. twitch.har 59.5 → 3.6 s,
+  anilist.har 56.3 → 3.1 s, same masked output outside media bodies (compared by hash on 4 captures).

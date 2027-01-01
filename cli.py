@@ -56,6 +56,8 @@ def in_domain(entry: dict, domain: str) -> bool:
 
 def analyze(har: str | list[str], out_dir: str, introspect: bool = True, llm: bool = False, log=print,
             domain: str | None = None, llm_backend: str = "auto") -> dict:
+    size = sum(os.path.getsize(p) for p in ([har] if isinstance(har, str) else har))
+    log(f"Reading {size / 1e6:.1f} MB of traffic and masking secrets…")
     entries, sockets = load_capture(har)
     if domain:
         total = len(entries)

@@ -405,12 +405,31 @@ def _variants(s: str) -> set[str]:
     return out
 
 
+def _trie_pattern(words: list[str]) -> str:
+    """Regex matching exactly what `w1|w2|…` (longest first) matches, with shared prefixes factored out.
+
+    A plain alternation of thousands of values is tried value by value at every character of the text;
+    here each character rules out all but a few branches, which is what makes large captures usable."""
+    words = sorted(set(words))
+    if not words:
+        return ""
+    prefix = os.path.commonprefix([words[0], words[-1]])
+    rest = [w[len(prefix):] for w in words]
+    ends_here = rest[0] == ""
+    branches: dict[str, list[str]] = {}
+    for w in rest[ends_here:]:
+        branches.setdefault(w[0], []).append(w)
+    if not branches:
+        return re.escape(prefix)
+    inner = "|".join(_trie_pattern(ws) for ws in branches.values())
+    return re.escape(prefix) + "(?:" + inner + ")" + ("?" if ends_here else "")
+
+
 def _secret_re(secrets: set[str]) -> re.Pattern:
     key = frozenset(secrets)
     if _SECRET_RE_CACHE.get("key") != key:
         every = {v for s in secrets for v in _variants(s)}
-        alts = "|".join(re.escape(s) for s in sorted(every, key=len, reverse=True))
-        _SECRET_RE_CACHE.update(key=key, re=re.compile(alts))
+        _SECRET_RE_CACHE.update(key=key, re=re.compile(_trie_pattern(list(every))))
     return _SECRET_RE_CACHE["re"]
 
 
@@ -643,10 +662,26 @@ def restore_binary_bodies(entries: list[dict], har_path: str) -> list[dict]:
     return entries
 
 
+_MEDIA_RE = re.compile(r"^\s*(image|video|audio|font)/|^\s*application/(wasm|(x-)?font|vnd\.ms-fontobject)", re.I)
+
+
+def drop_media_bodies(entries: list[dict]) -> list[dict]:
+    """Empties image, video, audio, font and wasm bodies: nothing reads them, and they are most of a capture.
+
+    The body is removed, not just skipped by the masking, so no unmasked content goes further.
+    A body that is really JSON under a wrong type stays."""
+    for e in entries:
+        content = e["response"].get("content") or {}
+        if content.get("text") and _MEDIA_RE.match(content.get("mimeType") or "") and response_json(e) is None:
+            content["text"] = ""
+            content.pop("encoding", None)
+    return entries
+
+
 def load_capture(path: str | list[str]) -> tuple[list[dict], list[dict]]:
     """HARs + the WebSocket frames recorded alongside, all masked with the same set of secrets."""
     paths = [path] if isinstance(path, str) else list(path)
-    raw = [e for p in paths for e in restore_binary_bodies(load_entries(p), p)]
+    raw = [e for p in paths for e in drop_media_bodies(restore_binary_bodies(load_entries(p), p))]
     sockets = [s for p in paths for s in load_sockets(p)] + sockets_from_entries(raw)
     secrets = collect_secrets(raw) | ws_secrets(sockets)
     acct = account_re(collect_account_values(raw))
