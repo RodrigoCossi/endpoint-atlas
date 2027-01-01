@@ -10,6 +10,7 @@ import copy
 import json
 import os
 import re
+from collections import Counter
 from typing import Any
 from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlparse
 
@@ -576,6 +577,28 @@ def sockets_from_entries(entries: list[dict]) -> list[dict]:
     return out
 
 
+def _socket_key(sock: dict) -> tuple:
+    u = urlparse(sock.get("url", ""))
+    return u.netloc, u.path or "/", u.query
+
+
+def capture_sockets(har_path: str, entries: list[dict]) -> list[dict]:
+    """Every connection of one capture, once.
+
+    Recent Playwright versions also write `_webSocketMessages` in the HAR, so a connection can be both there
+    and in <har>.ws.json. The sidecar wins; the HAR only adds connections the sidecar does not have.
+    """
+    sockets = load_sockets(har_path)
+    recorded = Counter(_socket_key(s) for s in sockets)
+    for s in sockets_from_entries(entries):
+        k = _socket_key(s)
+        if recorded[k] > 0:
+            recorded[k] -= 1
+        else:
+            sockets.append(s)
+    return sockets
+
+
 def ws_secrets(sockets: list[dict]) -> set[str]:
     found: set[str] = set()
     for sock in sockets:
@@ -646,8 +669,9 @@ def restore_binary_bodies(entries: list[dict], har_path: str) -> list[dict]:
 def load_capture(path: str | list[str]) -> tuple[list[dict], list[dict]]:
     """HARs + the WebSocket frames recorded alongside, all masked with the same set of secrets."""
     paths = [path] if isinstance(path, str) else list(path)
-    raw = [e for p in paths for e in restore_binary_bodies(load_entries(p), p)]
-    sockets = [s for p in paths for s in load_sockets(p)] + sockets_from_entries(raw)
+    per_har = [(p, restore_binary_bodies(load_entries(p), p)) for p in paths]
+    raw = [e for _, entries in per_har for e in entries]
+    sockets = [s for p, entries in per_har for s in capture_sockets(p, entries)]
     secrets = collect_secrets(raw) | ws_secrets(sockets)
     acct = account_re(collect_account_values(raw))
     return ([scrub_values(scrub(mask_entry(e), secrets), acct) for e in raw],

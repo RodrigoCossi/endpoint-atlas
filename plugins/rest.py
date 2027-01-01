@@ -97,13 +97,67 @@ def template_path(path: str) -> str:
     return "/".join(out)
 
 
-def merge_templates(paths: list[str], min_variants: int = MERGE_MIN_VARIANTS) -> dict[str, str]:
+# How much of their response fields two paths must share to count as the same endpoint.
+SHAPE_MIN_OVERLAP = 0.6
+SHAPE_DEPTH = 4
+
+
+def response_shape(value, path: str = "") -> frozenset[str]:
+    """Leaf fields of a JSON value (`data[].name`). Keys that repeat the path's last segment become `*`
+    (`/price/bitcoin` → `{"bitcoin": {"usd": 1}}`)."""
+    own = path.rstrip("/").rpartition("/")[2].lower()
+    out: set[str] = set()
+
+    def walk(v, at, depth):
+        if isinstance(v, dict) and v and depth < SHAPE_DEPTH:
+            for k, x in v.items():
+                walk(x, f"{at}.{'*' if str(k).lower() == own else k}", depth + 1)
+        elif isinstance(v, list) and v and depth < SHAPE_DEPTH:
+            for x in v[:5]:
+                walk(x, at + "[]", depth)
+        else:
+            out.add(at + ("[]" if isinstance(v, list) else ""))
+    walk(value, "", 0)
+    return frozenset(out)
+
+
+def _alike(a: frozenset, b: frozenset) -> bool:
+    def found(f, others):   # an empty list or a null in one sample stands for whatever the other has there
+        return f in others or bool(f) and any(
+            g and (g.startswith((f + ".", f + "[")) or (f.endswith("[]") and g.startswith(f))
+                   or f.startswith((g + ".", g + "[")) or (g.endswith("[]") and f.startswith(g))) for g in others)
+    shared = sum(found(f, b) for f in a) + sum(found(f, a) for f in b)
+    return shared >= SHAPE_MIN_OVERLAP * (len(a) + len(b))
+
+
+def _largest_alike(templates: dict[str, str], shapes: dict[str, frozenset | None]) -> set[str]:
+    """{segment value → its template} → the largest set of values whose responses look the same.
+
+    Values with no JSON response recorded say nothing against it, so they go along.
+    """
+    unknown = {v for v, t in templates.items() if shapes.get(t) is None}
+    clusters: list[list[str]] = []
+    for value in sorted(set(templates) - unknown):
+        shape = shapes[templates[value]]
+        home = next((c for c in clusters if any(_alike(shape, shapes[templates[v]]) for v in c)), None)
+        if home is None:
+            clusters.append([value])
+        else:
+            home.append(value)
+    return unknown | set(max(clusters, key=len, default=[]))
+
+
+def merge_templates(paths: list[str], min_variants: int = MERGE_MIN_VARIANTS,
+                    shapes: dict[str, frozenset | None] | None = None) -> dict[str, str]:
     """Second pass: paths that differ in only one segment become one template.
 
     Returns {original path → template}. Only merges when the position has at least
     `min_variants` distinct values (avoids merging /users/me with /users/settings).
+    With `shapes` ({path → response_shape}), those values must also answer with similar fields:
+    /section/us and /section/world are one endpoint, /events and /cities are two.
     """
     mapping = {p: p for p in paths}
+    shapes = dict(shapes) if shapes is not None else None
     changed = True
     while changed:
         changed = False
@@ -123,6 +177,9 @@ def merge_templates(paths: list[str], min_variants: int = MERGE_MIN_VARIANTS) ->
                     key = tuple(segs[:pos] + ["*"] + segs[pos + 1 :])
                     groups[key].add(segs[pos])
                 for key, values in groups.items():
+                    if shapes is not None and len(values) >= min_variants:
+                        values = _largest_alike(
+                            {v: "/".join(key[:pos] + (v,) + key[pos + 1 :]) for v in values}, shapes)
                     if len(values) < min_variants:
                         continue
                     prev = key[pos - 1] if pos > 0 else None
@@ -130,9 +187,15 @@ def merge_templates(paths: list[str], min_variants: int = MERGE_MIN_VARIANTS) ->
                     base = _singular(prev) if prev and not prev.startswith("{") else ""
                     name = _unique(base[:1].lower() + base[1:] + "Key" if base else "param", used)
                     tmpl = "/".join(key[:pos] + ("{" + name + "}",) + key[pos + 1 :])
+                    if shapes is not None:
+                        if tmpl in current:   # another family of siblings already has this name
+                            continue
+                        known = [s for v in values
+                                 if (s := shapes.get("/".join(key[:pos] + (v,) + key[pos + 1 :]))) is not None]
+                        shapes[tmpl] = frozenset().union(*known) if known else None
                     for orig, cur in mapping.items():
                         cs = cur.split("/")
-                        if len(cs) == n and tuple(cs[:pos] + ["*"] + cs[pos + 1 :]) == key:
+                        if len(cs) == n and cs[pos] in values and tuple(cs[:pos] + ["*"] + cs[pos + 1 :]) == key:
                             mapping[orig] = tmpl
                             changed = True
                 if changed:
@@ -318,9 +381,15 @@ class RestPlugin(Plugin):
 
         for (host, method), group in by_host_method.items():
             first = {}
+            shapes: dict[str, frozenset | None] = {}
             for e in group:
-                first[id(e)] = template_path(url_parts(e).path or "/")
-            mapping = merge_templates(sorted(set(first.values())))
+                path = url_parts(e).path or "/"
+                tmpl = first[id(e)] = template_path(path)
+                shapes.setdefault(tmpl, None)
+                body = response_json(e)
+                if body is not None and 200 <= int(e["response"].get("status") or 0) < 300:
+                    shapes[tmpl] = (shapes[tmpl] or frozenset()) | response_shape(body, path)
+            mapping = merge_templates(sorted(shapes), shapes=shapes)
             for e in group:
                 tmpl = mapping[first[id(e)]]
                 key = (host, method, tmpl)

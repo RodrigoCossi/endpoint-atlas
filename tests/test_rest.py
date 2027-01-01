@@ -176,3 +176,51 @@ def test_describe_params_single_sample_and_int_enum():
     assert "a single capture" in p["description"] and p["example"] == 2
     (q,) = describe_params([{"v": "5"}, {"v": "5"}], 2)
     assert q["schema"] == {"type": "integer", "enum": [5]}
+
+
+# ---------------------------------------------------------------- siblings: one endpoint or several?
+
+def _templates(pairs):
+    p = RestPlugin()
+    p.ingest([entry("https://x.com" + path, resp_body=body) for path, body in pairs])
+    return {t for _, _, t in p.endpoints}
+
+
+def test_different_sibling_endpoints_stay_apart():
+    meta = {"page": 1, "total": 9}   # a shared envelope is not enough to call them the same
+    assert _templates([
+        ("/v1/events", {"data": [{"title": "A", "starts_at": "x", "price": 3}], "meta": meta}),
+        ("/v1/cities", {"data": [{"name": "Lyon", "country": "FR", "lat": 1.5}], "meta": meta}),
+        ("/v1/search", {"hits": [{"id": 1}], "took_ms": 4}),
+    ]) == {"/v1/events", "/v1/cities", "/v1/search"}
+
+
+def test_same_shape_siblings_become_a_parameter_and_leave_the_odd_one_out():
+    article = {"articles": [{"title": "A", "url": "u"}], "name": "n"}
+    assert _templates([
+        ("/section/us", article), ("/section/world", {**article, "promo": 1}), ("/section/tech", {**article, "articles": []}),
+        ("/section/config", {"theme": "dark", "flags": [1]}),
+    ]) == {"/section/{sectionKey}", "/section/config"}
+
+
+def test_siblings_keyed_by_their_own_name_become_a_parameter():
+    assert _templates([(f"/price/{c}", {c: {"usd": 1}}) for c in ("bitcoin", "ethereum", "solana")]) == {"/price/{priceKey}"}
+
+
+def test_sub_resources_of_an_id_stay_apart():
+    assert _templates([
+        ("/users/1/posts", [{"title": "a", "body": "b"}]), ("/users/1/albums", [{"cover": "a", "year": 1}]),
+        ("/users/1/todos", [{"done": True, "due": "x"}]),
+    ]) == {"/users/{userId}/posts", "/users/{userId}/albums", "/users/{userId}/todos"}
+
+
+def test_two_families_of_siblings_do_not_collapse_into_one():
+    a, b = {"title": "x", "url": "u"}, {"lat": 1, "lon": 2}
+    got = _templates([(f"/v1/{n}", a) for n in ("a1x", "a2x", "a3x", "a4x")] + [(f"/v1/{n}", b) for n in ("bx", "cx", "dx")])
+    assert got == {"/v1/{v1Key}", "/v1/bx", "/v1/cx", "/v1/dx"}
+
+
+def test_a_sibling_without_a_recorded_body_still_joins_its_family():
+    page = {"title": "A", "extract": "x", "pageid": 1}
+    assert _templates([("/summary/Rest", page), ("/summary/Web", page), ("/summary/Style", page),
+                       ("/summary/English_language", None)]) == {"/summary/{summaryKey}"}

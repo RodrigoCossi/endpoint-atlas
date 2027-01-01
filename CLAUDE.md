@@ -77,3 +77,8 @@ GitHub: Endpoint Atlas (repository remote), **public** (the user confirmed on 20
   runs (timing). 184 tests.
 
 - Branding: use Endpoint Atlas in display text, `endpoint-atlas` for the CLI and technical slugs, and `endpointAtlas` for the extension's JavaScript hooks. Older saved session and OAuth files are read as a compatibility fallback; new files use the new directory. Historical review links and screenshots are retained as evidence.
+- Sibling paths (2027-01-01): `merge_templates` turns 3+ siblings into a parameter only when their responses share fields
+  (`response_shape`, 0.6 overlap): `/section/us|world|tech` merge, `/events|cities|search` do not. A sibling with no body
+  recorded goes along with the family (Wikipedia captures have some).
+- WebSocket (2027-01-01): Playwright's HAR now carries `_webSocketMessages` too, so each connection was counted twice.
+  `capture_sockets` takes the sidecar and adds only the HAR connections it lacks.
